@@ -2,6 +2,7 @@
 """Pi-Screen Board-Server (Stufe 1).
 
 Liefert board/ auf http://127.0.0.1:8787/ aus, dazu:
+  GET  /board-config.js, /canva/info, /fonts/<name>
   GET  /tv/status -> cec-control.sh status (TV an/aus schaltet der Cron-Zeitplan)
   GET  /verse   -> Vers des Tages von YouVersion (Fallback im Board: verses.js)
 Nur stdlib, lauscht ausschließlich auf 127.0.0.1.
@@ -12,8 +13,6 @@ import re
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.parse
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -83,69 +82,7 @@ def canva_pages(url):
     return pages
 
 
-def looker_embed_url(env):
-    """Looker-Studio-Link (reporting/embed, alte datastudio-Domain) in die /embed/-Form bringen."""
-    url = env.get("LOOKER_URL", "").strip()
-    if not url:
-        return ""
-    m = re.search(r"/reporting/([0-9a-fA-F-]{20,})(?:/page/([^/?#]+))?", url)
-    if not m:
-        return url
-    out = "https://lookerstudio.google.com/embed/reporting/" + m.group(1)
-    if m.group(2):
-        out += "/page/" + m.group(2)
-    return out
-
-
-def notion_embed_url(env):
-    """Notion-Link (app.notion.com/p/<domain>/…, <domain>.notion.site/…, notion.so/…) in die
-    öffentliche Embed-Form <domain>.notion.site/ebd/<id>?v=<view> bringen (ohne Topbar, einbettbar)."""
-    url = env.get("NOTION_URL", "").strip()
-    if not url:
-        return ""
-    parsed = urllib.parse.urlparse(url)
-    m = re.search(r"([0-9a-fA-F]{32})(?:[/?#]|$)", parsed.path.replace("-", "") + "/")
-    if not m:
-        return url
-    page_id = m.group(1)
-    domain = env.get("NOTION_SITE_DOMAIN", "").strip()
-    host = parsed.netloc.lower()
-    if not domain:
-        if host.endswith(".notion.site"):
-            domain = host[: -len(".notion.site")]
-        else:
-            dm = re.match(r"/p/([A-Za-z0-9_-]+)/", parsed.path) or re.match(r"/([A-Za-z0-9_-]+)/", parsed.path)
-            if dm and not re.fullmatch(r"[0-9a-fA-F]{32}", dm.group(1)):
-                domain = dm.group(1)
-    if not domain:
-        return url
-    out = "https://%s.notion.site/ebd/%s" % (domain, page_id)
-    view = urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
-    if view:
-        out += "?v=" + view
-    return out
-
-
-_looker_cache = {"url": None, "at": 0.0, "ok": None}
-
-
-def looker_access(url):
-    """Grobe Prüfung: lädt der Embed-Link ohne Google-Login? (10 min Cache, None = unbekannt)"""
-    now = time.time()
-    if _looker_cache["url"] == url and now - _looker_cache["at"] < 600:
-        return _looker_cache["ok"]
-    ok = None
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux aarch64) Chrome/130"})
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            final = resp.geturl()
-            ok = resp.status == 200 and "accounts.google.com" not in final
-    except urllib.error.HTTPError:
-        ok = False
-    except Exception as exc:
-        sys.stderr.write("board-server: Looker nicht prüfbar: %s\n" % exc)
-    _looker_cache.update(url=url, at=now, ok=ok)
-    return ok
+KNOWN_VIEWS = ("board", "canva")
 
 
 def board_config():
@@ -161,18 +98,11 @@ def board_config():
         "canvaSlideSeconds": num("CANVA_SLIDE_SECONDS", 10),
         "canvaPages": int(num("CANVA_PAGES", 0)),
         "canvaReloadMinutes": num("CANVA_RELOAD_MINUTES", 30),
-        "views": [v.strip() for v in env.get("VIEWS", "board,canva,looker,notion").split(",") if v.strip()],
-        "lookerEmbedUrl": looker_embed_url(env),
-        "lookerPages": [p.strip() for p in env.get("LOOKER_PAGES", "").split(",") if p.strip()],
-        "lookerPageSeconds": num("LOOKER_PAGE_SECONDS", 30),
-        "lookerReloadMinutes": num("LOOKER_RELOAD_MINUTES", 10),
-        "notionEmbedUrl": notion_embed_url(env),
-        "notionReloadMinutes": num("NOTION_RELOAD_MINUTES", 5),
-        "notionZoom": num("NOTION_ZOOM", 1.6),
+        # Branch pi/verse-canva: nur Board + Canva; alte Einträge (looker, notion) werden ignoriert
+        "views": [v for v in (x.strip() for x in env.get("VIEWS", "board,canva").split(","))
+                  if v in KNOWN_VIEWS] or ["board", "canva"],
         "navHideSeconds": num("NAV_HIDE_SECONDS", 3),
         "canvaLabel": env.get("CANVA_LABEL", "").strip() or "Church-Loop",
-        "lookerLabel": env.get("LOOKER_LABEL", "").strip() or "Church Metrics",
-        "notionLabel": env.get("NOTION_LABEL", "").strip() or "Notion-Volunteers",
     }
 
 
@@ -239,10 +169,6 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/canva/info":
             url = board_config()["canvaEmbedUrl"]
             self._json(200, {"url": url, "pages": canva_pages(url)})
-            return
-        if path == "/looker/info":
-            url = board_config()["lookerEmbedUrl"]
-            self._json(200, {"url": url, "ok": looker_access(url) if url else None})
             return
         if path.startswith("/fonts/"):
             self._font(path[len("/fonts/"):])

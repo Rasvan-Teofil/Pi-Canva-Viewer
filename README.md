@@ -11,13 +11,15 @@ Die bisherigen Dashboard-/Notion-/Fleet-Experimente wurden verworfen und sind un
 
 ## Stufe 1: Board (aktueller Weg)
 
-Fullscreen-Board mit Bibelvers, ICF-Logo und Uhrzeit. Läuft als der bereits eingeloggte Desktop-User. Internet nur für Vers, Canva und Looker, das Board selbst läuft auch offline.
+Fullscreen-Board mit Bibelvers, ICF-Logo und Uhrzeit. Läuft als der bereits eingeloggte Desktop-User. Internet nur für Vers und Canva, das Board selbst läuft auch offline.
 
 **Installieren / aktualisieren** (per SSH als Desktop-User, ohne `sudo` davor):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rasvan-Teofil/Pi-Canva-Viewer/main/scripts/install-board.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Rasvan-Teofil/Pi-Canva-Viewer/pi/verse-canva/scripts/install-board.sh | bash
 ```
+
+Branch `pi/verse-canva`: Board + Canva-Loop, ohne Looker und Notion. Zurück zum vollen Stand: `PI_SCREEN_BRANCH=main` vor `bash` setzen bzw. die `main`-URL nehmen.
 
 Das Skript:
 - installiert fehlende Pakete (git, chromium, unclutter, cec-utils, v4l-utils, cron)
@@ -85,40 +87,16 @@ Nach einer Änderung: `pkill -f pi-screen/board-profile` (Chromium startet in 3 
 
 **Canva-Freigabe** (einmalig pro Design): In Canva *Teilen → Mehr anzeigen → Einbetten* bzw. Link auf „Jeder mit dem Link kann ansehen“. Ohne Freigabe zeigt die Ansicht eine Canva-Login-Seite.
 
-## Looker-Studio-Ansicht
+## Ansichten (Branch `pi/verse-canva`)
 
-- Dritte Ansicht im Pfeiltasten-Wechsel: Board → Canva → Looker → Notion → Board
-- Bericht „ICF HN Dashboard“ als öffentliches Embed (`lookerstudio.google.com/embed/reporting/…`), Seitennavigation und Fußzeile ausgeblendet
-- Blättert durch die Seiten aus `LOOKER_PAGES`; die nächste Seite lädt verdeckt und wird dann eingeblendet
-- Ohne Internet oder ohne Freigabe erscheint ein Hinweis, Board und Canva laufen weiter
-
-| Key | Default | Bedeutung |
-| --- | --- | --- |
-| `LOOKER_URL` | ICF HN Dashboard | reporting-, embed- oder datastudio-Link; leer = Ansicht entfällt |
-| `LOOKER_PAGES` | 4 Seiten-IDs | IDs aus `…/page/<ID>`, kommagetrennt; leer = nur erste Seite |
-| `LOOKER_PAGE_SECONDS` | `30` | Sekunden pro Seite (min. 10) |
-| `LOOKER_RELOAD_MINUTES` | `10` | Neuladen bei nur einer Seite |
-| `LOOKER_LABEL` | `Church Metrics` | Beschriftung der Pill unten links |
-| `NAV_HIDE_SECONDS` | `3` | Pills unten links nach einem Wechsel so lange zeigen, dann ausblenden; `0` = immer sichtbar |
-| `VIEWS` | `board,canva,looker,notion` | Reihenfolge; Ansichten ohne URL werden übersprungen |
-
-**Freigabe in Looker Studio** (für einen anderen Bericht): *Teilen → Link-Einstellungen → „Jeder im Internet mit dem Link kann ansehen“* und *Datei → Bericht einbetten → „Einbetten zulassen“*. Datenquellen mit Anmeldedaten des Inhabers („Owner’s credentials“).
-
-## Notion-Ansicht
-
-- Vierte Ansicht: Datenbank „Volunteer Aufgaben“ (Todos Kreativwerkstatt), Ansicht „New & Progress“
-- Öffentliche Embed-Form `icfhn.notion.site/ebd/<id>?v=<view>`; der Server wandelt app.notion.com-, notion.so- und notion.site-Links um
-- Notion-Topbar ausgeblendet, Neuladen alle `NOTION_RELOAD_MINUTES` verdeckt im zweiten iframe
+- Nur zwei Ansichten: Board (Vers des Tages, Logo, Uhr) und Church-Loop (Canva)
+- Wechsel per Pfeiltaste links/rechts, Pills unten links
+- Looker- und Notion-Ansicht gibt es auf diesem Branch nicht; alte `LOOKER_*`/`NOTION_*`-Keys in `board.env` werden ignoriert
 
 | Key | Default | Bedeutung |
 | --- | --- | --- |
-| `NOTION_URL` | Todos Kreativwerkstatt | Link zur Datenbank-Ansicht; leer = Ansicht entfällt |
-| `NOTION_SITE_DOMAIN` | leer | nur nötig, wenn die Domain nicht im Link steht |
-| `NOTION_RELOAD_MINUTES` | `5` | Neuladen für aktuelle Daten |
-| `NOTION_ZOOM` | `1.6` | Skalierung; 1.6 = 160 % (4K-TV), 0.8 = mehr Spalten |
-| `NOTION_LABEL` | `Notion-Volunteers` | Beschriftung der Pill unten links |
-
-**Freigabe in Notion:** *Teilen → Veröffentlichen*. Alles in der Ansicht ist dann öffentlich lesbar, auch Namen der Verantwortlichen.
+| `NAV_HIDE_SECONDS` | `3` | Pills nach einem Wechsel so lange zeigen, dann ausblenden; `0` = immer sichtbar |
+| `VIEWS` | `board,canva` | Reihenfolge; andere Einträge werden ignoriert |
 
 Die folgenden Abschnitte beschreiben den älteren Weg mit eigenem `canva`-User (`bootstrap-pi.sh`). Auf dem aktuellen Pi hat er nicht gegriffen.
 

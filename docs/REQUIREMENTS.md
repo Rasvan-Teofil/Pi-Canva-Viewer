@@ -20,14 +20,9 @@ Stand: 03.11.2026 · Branch `main`
 - Start-Ansicht konfigurierbar (`START_VIEW`)
 - Eine Chromium-Instanz, Tastaturfokus bleibt beim Board
 
-**Looker Studio (umgesetzt)**
-- Dritte Ansicht: Looker-Studio-Bericht „ICF HN Dashboard“ im Vollbild, öffentlich eingebettet
-- Seiten automatisch durchblättern (`LOOKER_PAGES`, `LOOKER_PAGE_SECONDS`)
-- Ansichten und Reihenfolge per `VIEWS`, Ansicht ohne URL entfällt
-
-**Notion (umgesetzt)**
-- Vierte Ansicht: Todo-Datenbank „Volunteer Aufgaben“ als öffentliche Notion-Embed-Ansicht, im selben Pfeiltasten-Wechsel
-- Neuladen alle 5 min (`NOTION_RELOAD_MINUTES`), Notion-Topbar ausgeblendet
+**Branch `pi/verse-canva`**
+- Nur Board (Vers des Tages) + Canva-Loop, `VIEWS=board,canva`
+- Looker- und Notion-Ansicht entfernt (bleiben auf `main`)
 
 ## V1 – Muss
 1. **Frischer Pi** – sauberes Raspberry Pi OS, Setup von null.

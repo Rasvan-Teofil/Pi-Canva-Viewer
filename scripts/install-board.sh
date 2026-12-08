@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Pi-Screen · Stufe 1: Board (Bibelvers, ICF-Logo, Uhr) + HDMI-CEC-Zeitplan
 # Als normaler Desktop-User ausführen (nicht als root), sudo wird bei Bedarf genutzt:
-#   curl -fsSL https://raw.githubusercontent.com/Rasvan-Teofil/Pi-Canva-Viewer/main/scripts/install-board.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Rasvan-Teofil/Pi-Canva-Viewer/pi/verse-canva/scripts/install-board.sh | bash
 # Wiederholbar: aktualisiert Repo, Autostart und Zeitplan, Configs bleiben erhalten.
 set -Eeuo pipefail
 
 REPO_URL="${PI_SCREEN_REPO:-https://github.com/Rasvan-Teofil/Pi-Canva-Viewer.git}"
-BRANCH="${PI_SCREEN_BRANCH:-main}"
+BRANCH="${PI_SCREEN_BRANCH:-pi/verse-canva}"
 REPO_DIR="$HOME/pi-screen"
 CONF_DIR="$HOME/.config/pi-screen"
 AUTOSTART_DIR="$HOME/.config/autostart"
@@ -131,7 +131,7 @@ else
 fi
 
 log "Fertig."
-log "Board-Config:  $CONF_DIR/board.env  (CANVA_URL, LOOKER_URL, NOTION_URL, VIEWS)"
+log "Board-Config:  $CONF_DIR/board.env  (CANVA_URL, VIEWS=board,canva)"
 log "Ansicht wechseln: Pfeiltaste links/rechts"
 log "Zeitplan:      $CONF_DIR/schedule.env  -> danach $REPO_DIR/scripts/apply-schedule.sh"
 log "TV per SSH:    $REPO_DIR/scripts/cec-control.sh on|off|status"
