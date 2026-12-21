@@ -31,3 +31,4 @@ Thumbs.db
 # Licensed fonts – never commit
 *.otf
 *.ttf
+*.tsbuildinfo
