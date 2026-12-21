@@ -1,0 +1,15 @@
+services:
+  hub:
+    build: ./hub
+    container_name: space-screen-hub
+    restart: unless-stopped
+    ports: ["8080:8080"]
+    environment:
+      TZ: Europe/Berlin
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      PAIRING_SECRET: ${PAIRING_SECRET:-}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-200}
+    volumes:
+      - ./data/db:/app/data/db
+      - ./data/media:/app/data/media
+      - ./data/screenshots:/app/data/screenshots
