@@ -1,0 +1,146 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const stage = $("stage"), nav = $("nav"), empty = $("empty");
+  let st = { items: [], nav_hide_s: 3, rotation_enabled: true, current: 0, version: -1 };
+  let idx = 0, cur = null, next = null, timer = null, navTimer = null, sig = "";
+  const key = (it) => JSON.stringify([it.id, it.type, it.url, it.src, it.options, it.label]);
+  const opt = (it, k, d) => (it.options && it.options[k] != null ? it.options[k] : d);
+  const dur = (it) => it.duration_s || (it.type === "video" ? 0 : 20);
+
+  function loadFont(files) {
+    const f = files.find((n) => /flama/i.test(n)) || files[0];
+    if (f && !document.fonts.check("1em Flama"))
+      new FontFace("Flama", `url(/fonts/${encodeURIComponent(f)})`).load().then((ff) => document.fonts.add(ff)).catch(() => {});
+  }
+
+  function embed(it, wrap) {
+    const z = Number(opt(it, "zoom", 1)) || 1, f = document.createElement("iframe");
+    f.src = it.url; f.allow = "autoplay; fullscreen"; f.referrerPolicy = "no-referrer-when-downgrade";
+    f.style.width = 100 / z + "%"; f.style.height = 100 / z + "%"; f.style.transform = `scale(${z})`;
+    wrap.appendChild(f);
+    return new Promise((res) => { f.onload = res; setTimeout(res, 6000); });
+  }
+
+  async function verse(wrap) {
+    wrap.classList.add("verse");
+    wrap.innerHTML = "<small>Tagesvers</small><p>…</p><b></b>";
+    const fill = async () => {
+      try {
+        const v = await (await fetch("/api/verse")).json();
+        wrap.querySelector("p").textContent = v.text; wrap.querySelector("b").textContent = v.ref;
+      } catch (e) {}
+    };
+    await fill();
+    wrap._refresh = fill;
+  }
+
+  function build(i) {
+    const it = st.items[i], wrap = document.createElement("div");
+    wrap.className = "slide";
+    const o = { i, it, el: wrap, key: key(it), ready: null, timers: [] };
+    if (it.type === "image") {
+      const img = new Image();
+      img.style.objectFit = opt(it, "fit", "contain");
+      wrap.style.background = opt(it, "bg_color", "#000");
+      o.ready = new Promise((r) => { img.onload = img.onerror = r; });
+      img.src = it.src || "";
+      wrap.appendChild(img);
+    } else if (it.type === "video") {
+      const v = document.createElement("video");
+      v.muted = true; v.autoplay = true; v.playsInline = true;
+      v.loop = !!it.duration_s || st.items.length < 2 || !st.rotation_enabled;
+      v.style.objectFit = opt(it, "fit", "contain");
+      v.onended = () => { if (o === cur) advance(1); };
+      o.ready = new Promise((r) => { v.oncanplay = v.onerror = r; });
+      v.src = it.src || "";
+      o.video = v; wrap.appendChild(v);
+    } else if (it.type === "verse_board") {
+      o.ready = verse(wrap);
+    } else if (it.url) {
+      o.ready = embed(it, wrap);
+    } else o.ready = Promise.resolve();
+    const rm = Number(opt(it, "reload_minutes", opt(it, "reload_min", 0)));
+    if (rm > 0 && it.url) o.timers.push(setInterval(() => { const f = wrap.querySelector("iframe"); if (f) f.src = it.url; }, rm * 6e4));
+    stage.appendChild(wrap);
+    return o;
+  }
+
+  function drop(o) { if (o) { o.timers.forEach(clearInterval); o.el.remove(); } }
+
+  async function show(i, force) {
+    if (!st.items.length) { drop(cur); drop(next); cur = next = null; empty.classList.remove("hidden"); renderNav(); return; }
+    empty.classList.add("hidden");
+    i = ((i % st.items.length) + st.items.length) % st.items.length;
+    const o = next && next.i === i && next.key === key(st.items[i]) && !force ? next : (drop(next), build(i));
+    next = null;
+    await Promise.race([o.ready, new Promise((r) => setTimeout(r, 7000))]);
+    const old = cur;
+    if (old) { old.el.classList.remove("cur", "fade"); old.el.classList.add("prev"); }
+    o.el.classList.add("cur", "fade");
+    cur = o; idx = i;
+    if (o.video) o.video.play().catch(() => {});
+    if (o.el._refresh) o.el._refresh();
+    if (old) setTimeout(() => drop(old), 700);
+    fetch("/api/view", { method: "POST", body: JSON.stringify({ index: i }) }).catch(() => {});
+    renderNav(); flashNav(); schedule();
+  }
+
+  function schedule() {
+    clearTimeout(timer);
+    if (!st.rotation_enabled || st.items.length < 2) return;
+    const d = dur(st.items[idx]);
+    if (d) timer = setTimeout(() => advance(1), d * 1000);
+    const n = (idx + 1) % st.items.length;
+    if (!next || next.i !== n) { drop(next); next = build(n); }
+  }
+
+  const advance = (d) => show(idx + d);
+
+  function renderNav() {
+    nav.innerHTML = "";
+    st.items.forEach((it, i) => {
+      const b = document.createElement("button");
+      b.textContent = it.label || it.type; b.className = i === idx ? "on" : "";
+      b.onclick = () => show(i);
+      nav.appendChild(b);
+    });
+  }
+
+  function flashNav() {
+    clearTimeout(navTimer);
+    if (!st.nav_hide_s || st.items.length < 2) { nav.classList.add("hidden"); return; }
+    nav.classList.remove("hidden");
+    navTimer = setTimeout(() => nav.classList.add("hidden"), st.nav_hide_s * 1000);
+  }
+
+  async function refresh(initial) {
+    let s;
+    try { s = await (await fetch("/api/state", { cache: "no-store" })).json(); } catch (e) { return; }
+    loadFont(s.fonts || []);
+    const nsig = JSON.stringify(s.items.map(key)) + s.rotation_enabled;
+    const changed = nsig !== sig;
+    st = s; sig = nsig;
+    if (initial) idx = s.current || 0;
+    if (changed || initial) { drop(next); next = null; await show(Math.min(idx, Math.max(s.items.length - 1, 0)), true); }
+    else { renderNav(); schedule(); }
+  }
+
+  function connect() {
+    const es = new EventSource("/events");
+    es.onmessage = (m) => {
+      const e = JSON.parse(m.data);
+      if (e.type === "config") refresh(false);
+      else if (e.type === "goto") show(e.index);
+      else if (e.type === "reload") location.reload();
+    };
+    es.onopen = () => refresh(false);
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight") advance(1); else if (e.key === "ArrowLeft") advance(-1); else return;
+    flashNav();
+  });
+  document.addEventListener("mousemove", () => { document.body.classList.add("cursor"); flashNav(); clearTimeout(window._c); window._c = setTimeout(() => document.body.classList.remove("cursor"), 2000); });
+
+  refresh(true).then(connect);
+})();
