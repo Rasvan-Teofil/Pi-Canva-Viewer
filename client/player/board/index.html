@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="de" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="google" content="notranslate">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ICF Board</title>
+<link rel="stylesheet" href="board.css">
+</head>
+<body>
+<div class="view view-board is-active" id="view-board" data-view="board">
+  <img class="logo" src="assets/icf-logo-white.png" alt="ICF">
+  <main class="stage">
+    <section class="time">
+      <div class="clock" id="clock">--:--</div>
+      <div class="date" id="date"></div>
+    </section>
+    <div class="rule" aria-hidden="true"></div>
+    <section class="verse">
+      <p class="verse-text" id="verse-text"></p>
+      <p class="verse-ref" id="verse-ref"></p>
+    </section>
+  </main>
+  <footer class="claim">KIRCHE ERLEBEN</footer>
+</div>
+<script src="verses.js"><\/script>
+<script src="board.js"><\/script>
+</body>
+</html>

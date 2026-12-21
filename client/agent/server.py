@@ -8,7 +8,7 @@ from html import unescape
 import aiohttp
 from aiohttp import web
 
-from . import cache
+from . import cache, verse_source
 
 log = logging.getLogger("server")
 FALLBACK_VERSE = {"text": "Denn Gott hat die Welt so sehr geliebt, dass er seinen einzigen Sohn gab.",
@@ -23,6 +23,7 @@ def make_app(agent) -> web.Application:
     r.add_get("/api/state", state)
     r.add_post("/api/view", set_view)
     r.add_get("/api/verse", verse)
+    r.add_get("/verse", verse_v1)
     r.add_get("/events", events)
     r.add_get("/cache/{sha:[0-9a-f]{64}}", cache_file)
     r.add_get("/fonts/{name}", font)
@@ -89,21 +90,26 @@ async def font(req: web.Request) -> web.StreamResponse:
     return web.FileResponse(agent.paths.fonts_dir / name)
 
 
-def _meta(html: str, prop: str) -> str:
-    m = re.search(rf'<meta[^>]+property="{prop}"[^>]+content="([^"]*)"', html) or \
-        re.search(rf'<meta[^>]+content="([^"]*)"[^>]+property="{prop}"', html)
-    return unescape(m.group(1)).strip() if m else ""
-
-
-async def fetch_verse(session: aiohttp.ClientSession) -> dict:
-    async with session.get("https://www.bible.com/verse-of-the-day", timeout=aiohttp.ClientTimeout(total=6)) as r:
-        r.raise_for_status()
-        html = await r.text()
-    text, title = _meta(html, "og:description"), _meta(html, "og:title")
-    ref = re.sub(r"^.*?[-–:]\s*", "", title) if " - " in title else title
-    if not text:
+async def fetch_verse(session=None) -> dict:
+    """German verse of the day (YouVersion, HFA) exactly like v1 board-server."""
+    v = await asyncio.to_thread(verse_source.verse_of_the_day, {})
+    if not v or not v.get("text"):
         raise ValueError("verse not found")
-    return {"text": text, "ref": ref, "source": "live"}
+    ref = v.get("reference", "")
+    if v.get("version"):
+        ref = f"{ref} ({v['version']})"
+    return {"text": v["text"], "ref": ref, "reference": v.get("reference", ""),
+            "version": v.get("version", ""), "date": v.get("date", ""), "source": "live"}
+
+
+async def verse_v1(req: web.Request) -> web.Response:
+    """v1 board format for player/board/board.js."""
+    try:
+        v = await asyncio.to_thread(verse_source.verse_of_the_day, {})
+    except Exception:
+        v = None
+    return web.json_response(dict(v, ok=True) if v else {"ok": False, "source": "error"},
+                             headers={"Cache-Control": "no-store"})
 
 
 async def verse(req: web.Request) -> web.Response:

@@ -55,7 +55,11 @@
       v.src = it.src || "";
       o.video = v; wrap.appendChild(v);
     } else if (it.type === "verse_board") {
-      o.ready = verse(wrap);
+      const f = document.createElement("iframe");
+      f.src = "/player/board/index.html";
+      f.style.cssText = "width:100%;height:100%;border:0;background:#000";
+      wrap.appendChild(f);
+      o.ready = new Promise((r) => { f.onload = r; setTimeout(r, 4000); });
     } else if (it.url) {
       o.ready = embed(it, wrap);
     } else o.ready = Promise.resolve();
