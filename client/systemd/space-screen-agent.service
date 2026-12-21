@@ -1,0 +1,15 @@
+[Unit]
+Description=ICF Space Screen client agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/space-screen/client
+ExecStart=%h/space-screen/venv/bin/python -m agent
+Restart=always
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
