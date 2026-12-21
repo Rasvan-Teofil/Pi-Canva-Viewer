@@ -1,7 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Pi Screen X11
-Comment=Minimal X11 session for the Pi-Screen kiosk
-Exec=/opt/pi-screen/kiosk/x11-session.sh
-TryExec=/opt/pi-screen/kiosk/x11-session.sh
-DesktopNames=PiScreen
