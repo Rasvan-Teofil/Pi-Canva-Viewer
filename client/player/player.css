@@ -1,7 +1,7 @@
 *{box-sizing:border-box;margin:0;padding:0}
+html,body,*{cursor:none !important}
 html,body{width:100%;height:100%;overflow:hidden;background:#000;color:#fff;cursor:none;
   font-family:"Flama",system-ui,"Helvetica Neue",Arial,sans-serif}
-body.cursor{cursor:default}
 #stage{position:fixed;inset:0;background:#000}
 .slide{position:absolute;inset:0;background:#000;overflow:hidden;z-index:0}
 .slide.cur{z-index:2}
@@ -9,7 +9,7 @@ body.cursor{cursor:default}
 .slide.cur.fade{animation:fadein .5s ease}
 @keyframes fadein{from{opacity:0}to{opacity:1}}
 .slide img,.slide video{width:100%;height:100%;display:block}
-.slide iframe{position:absolute;top:0;left:0;border:0;background:#fff;transform-origin:0 0}
+.slide iframe{pointer-events:none;position:absolute;top:0;left:0;border:0;background:#fff;transform-origin:0 0}
 #empty{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font-size:2vw;opacity:.5;z-index:0}
 #empty.hidden{display:none}
 #nav{position:fixed;left:1.5vw;bottom:1.5vw;z-index:10;display:flex;gap:.5vw;padding:.5vw;border-radius:999px;

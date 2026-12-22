@@ -169,7 +169,7 @@
     if (e.key === "ArrowRight") advance(1); else if (e.key === "ArrowLeft") advance(-1); else return;
     flashNav();
   });
-  document.addEventListener("mousemove", () => { document.body.classList.add("cursor"); flashNav(); clearTimeout(window._c); window._c = setTimeout(() => document.body.classList.remove("cursor"), 2000); });
+  document.addEventListener("mousemove", () => flashNav());
 
   refresh(true).then(connect);
 })();

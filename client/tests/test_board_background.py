@@ -39,3 +39,9 @@ def test_day_of_year_function():
     script = m.group(0) + "console.log(JSON.stringify(['2026-12-22','2026-01-01','2026-12-31','2028-12-31','2028-02-29'].map(dayOfYear)));"
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
     assert json.loads(out) == [356, 1, 365, 366, 60]
+
+
+def test_cursor_hidden_everywhere():
+    assert "html,body,*{cursor:none !important}" in (PLAYER / "player.css").read_text(encoding="utf-8")
+    assert "html, body, * { cursor: none !important; }" in BOARD_CSS
+    assert "classList.add(\"cursor\")" not in PLAYER_JS
