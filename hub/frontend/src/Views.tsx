@@ -36,7 +36,7 @@ export function ScreensView({
   );
 
   return (
-    <div className="screens">
+    <div className="screens room-mode">
       <aside className="sidebar">
         <div className="search"><Icon n="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Screens suchen …" /></div>
         <div className="side-scroll">
@@ -50,6 +50,7 @@ export function ScreensView({
           key={dev.id} dev={dev} media={media} folders={folders} devices={devices}
           playlists={playlists} contentSchedules={contentSchedules}
           tab={sub}
+          nav={nav}
           setTab={(t) => nav("#/screens/" + encodeURIComponent(dev.id) + (t === "schedule" ? "/schedule" : t === "content_schedule" ? "/content" : ""))}
           refresh={refresh} refreshPlaylists={refreshPlaylists} refreshSchedules={refreshSchedules} refreshMedia={refreshMedia}
           toast={toast} onDeleted={() => { refresh(); nav("#/screens"); }} onAddToScreen={onAddToScreen}

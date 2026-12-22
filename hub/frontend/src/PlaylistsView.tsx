@@ -175,7 +175,7 @@ export default function PlaylistsView(p: Props) {
             </header>
 
             <div className="subbar">
-              <span className="muted small" style={{ marginRight: 2 }}>Zugewiesen an:</span>
+              <span className="muted small" style={{ marginRight: 2 }}>Auf Screens ausspielen:</span>
               {approved.length === 0 ? (
                 <span className="muted small">Keine Screens</span>
               ) : (
@@ -203,7 +203,7 @@ export default function PlaylistsView(p: Props) {
                   <div key={it.k} className={"pt-row" + (i === curIdx ? " on" : "") + (it.enabled ? "" : " off")} onClick={() => setSel(i)}>
                     <span className="pt-n">{i + 1}</span>
                     <div className="pt-th"><SlideThumb it={it} media={media} /></div>
-                    <div className="pt-name"><b>{it.label || TYPE_META[it.type].label}</b><span className="muted">{it.type === "image" || it.type === "video" ? it.media?.filename ?? "Kein Medium gewählt" : it.url ? it.url.replace(/^https?:\/\/(www\.)?/, "") : TYPE_META[it.type].desc}</span></div>
+                    <div className="pt-name"><b>{it.label || TYPE_META[it.type].label}</b><span className="muted">{it.type === "image" || it.type === "video" ? it.media?.filename ?? "Kein Medium gewählt" : it.url ? (it.url.startsWith("data:") ? "HTML-Widget (eingebettet)" : it.url.replace(/^https?:\/\/(www\.)?/, "")) : TYPE_META[it.type].desc}</span></div>
                     <span className="pt-dur">{itemDur(it) ? fmtDur(itemDur(it)) : "–"}</span>
                     <span><span className={"pill t-" + it.type}>{TYPE_META[it.type].pill}</span></span>
                     <span onClick={(e) => e.stopPropagation()}><Switch on={it.enabled} label="Aktiv" onChange={(v) => upd(i, { enabled: v })} /></span>
