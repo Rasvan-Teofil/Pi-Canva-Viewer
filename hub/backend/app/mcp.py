@@ -19,12 +19,14 @@ from sqlalchemy import func, select
 
 from . import __version__
 from .models import Device, MediaAsset, PlaylistItem, Schedule
+from .transcode import MediaError
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 ITEM_TYPES = ["image", "video", "canva", "web_embed", "verse_board"]
 SAFE_COMMANDS = ["reload", "screenshot", "tv_on", "tv_off"]
 MAX_URL_MB = 100
 URL_TIMEOUT = 30
+VIDEO_WAIT_S = int(os.getenv("MCP_VIDEO_WAIT_S", "180"))  # so lange wartet upload_media_from_url auf die Konvertierung
 
 DEV = {"device_id_or_name": {"type": "string", "description": "Device-ID oder Name (case-insensitive), z. B. 'Lead-Team Space'"}}
 ITEM_PROPS = {
@@ -59,7 +61,7 @@ TOOLS = [
      _schema({**DEV, "items": {"type": "array", "items": {"type": "object", "properties": ITEM_PROPS, "required": ["type"]}}},
              ["device_id_or_name", "items"])),
     ("list_media", "Medien der Hub-Bibliothek.", _schema({}, [])),
-    ("upload_media_from_url", f"Bild/Video (JPG, PNG, WebP, MP4, WebM, max {MAX_URL_MB} MB) von http(s)-URL in die Bibliothek laden.",
+    ("upload_media_from_url", f"Bild/Video (JPG, PNG, SVG, HEIF/HEIC, WebP, MP4, MOV, WebM, AVI; max {MAX_URL_MB} MB) von http(s)-URL in die Bibliothek laden. Videos werden automatisch in Pi-freundliches MP4 konvertiert.",
      _schema({"url": {"type": "string"}, "filename": {"type": "string"}}, ["url"])),
     ("get_schedule", "TV-Zeitplan eines Screens lesen.", _schema(DEV, ["device_id_or_name"])),
     ("set_schedule", "TV-Zeitplan setzen (HH:MM, days z. B. '1-5' oder '1,3,7', Mo=1) und pushen.",
@@ -78,7 +80,7 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
     router = APIRouter()
     token = os.getenv("MCP_TOKEN") or settings.admin_token or ""
     device_out, config_out, push_config, media_out = h["device_out"], h["config_out"], h["push_config"], h["media_out"]
-    sniff_mime, image_size, allowed_mime = h["sniff_mime"], h["image_size"], h["allowed_mime"]
+    ingest_media = h["ingest_media"]
 
     def find_device(db, key: str) -> Device:
         key = (key or "").strip()
@@ -104,6 +106,10 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
                 raise ToolError(f"Medium {media_id} existiert nicht")
             if not m.mime.startswith(t):
                 raise ToolError(f"Medium {media_id} ist kein {t}")
+            if m.status == "processing":
+                raise ToolError(f"Medium {media_id} wird noch konvertiert – bitte kurz warten")
+            if m.status == "error":
+                raise ToolError(f"Medium {media_id}: Konvertierung fehlgeschlagen ({m.error_message or 'Fehler'})")
         elif t in ("canva", "web_embed") and not url:
             raise ToolError("url erforderlich für canva/web_embed")
 
@@ -141,7 +147,7 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
                 return [{k: o[k] for k in ("id", "name", "room", "status", "online", "last_seen", "playlist_count")}
                         for o in (device_out(d, db) for d in db.scalars(select(Device).order_by(Device.name)))]
             if name == "list_media":
-                return [{"id": m.id, "filename": m.filename, "mime_type": m.mime, "size_bytes": m.size_bytes, "url": f"/api/media/{m.id}/file"}
+                return [{"id": m.id, "filename": m.filename, "mime_type": m.mime, "status": m.status, "size_bytes": m.size_bytes, "url": f"/api/media/{m.id}/file"}
                         for m in db.scalars(select(MediaAsset).order_by(MediaAsset.created_at.desc()))]
             if name == "upload_media_from_url":
                 return await upload_url(db, a.get("url", ""), a.get("filename"))
@@ -236,20 +242,18 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
                         **({"screenshot_url": f"/api/devices/{d.id}/screenshot"} if cmd == "screenshot" else {})}
         raise ToolError(f"Unbekanntes Tool: {name}")
 
-    def _download(url: str, tmp_fd: int) -> tuple[int, str, bytes]:
+    def _download(url: str, tmp_fd: int) -> tuple[int, str]:
         limit = MAX_URL_MB * 1024 * 1024
-        hsh, size, head = hashlib.sha256(), 0, b""
+        hsh, size = hashlib.sha256(), 0
         req = urllib.request.Request(url, headers={"User-Agent": "ICF-Space-Screen-Hub/" + __version__})
         with urllib.request.urlopen(req, timeout=URL_TIMEOUT) as r, os.fdopen(tmp_fd, "wb") as out:
             while chunk := r.read(1024 * 1024):
-                if not head:
-                    head = chunk[:32]
                 size += len(chunk)
                 if size > limit:
                     raise ToolError(f"Datei größer als {MAX_URL_MB} MB")
                 hsh.update(chunk)
                 out.write(chunk)
-        return size, hsh.hexdigest(), head
+        return size, hsh.hexdigest()
 
     async def upload_url(db, url: str, filename: str | None) -> dict:
         if not url.lower().startswith(("http://", "https://")):
@@ -257,25 +261,29 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
         fd, tmp = tempfile.mkstemp(dir=settings.media_dir, suffix=".part")
         try:
             try:
-                size, digest, head = await asyncio.to_thread(_download, url, fd)
+                size, digest = await asyncio.to_thread(_download, url, fd)
             except ToolError:
                 raise
             except Exception as e:
                 raise ToolError(f"Download fehlgeschlagen: {e}")
-            mime = sniff_mime(head)
-            if mime is None or mime not in allowed_mime:
-                raise ToolError("Erlaubt: JPG, PNG, WebP, MP4, WebM")
-            existing = db.scalar(select(MediaAsset).where(MediaAsset.sha256 == digest))
-            if existing is not None:
-                return {"media_id": existing.id, "url": f"/api/media/{existing.id}/file", "mime_type": existing.mime, "deduplicated": True}
-            target = settings.media_dir / f"{digest}{allowed_mime[mime]}"
-            os.replace(tmp, target)
-            w, hgt = image_size(target, mime) if mime.startswith("image/") else (None, None)
-            name = Path(filename or url.split("?")[0].rstrip("/").split("/")[-1] or f"upload{allowed_mime[mime]}").name
-            m = MediaAsset(filename=name, mime=mime, size_bytes=size, sha256=digest, width=w, height=hgt)
-            db.add(m)
-            db.commit()
-            return {"media_id": m.id, "url": f"/api/media/{m.id}/file", "mime_type": mime, "size_bytes": size, "deduplicated": False}
+            name = filename or url.split("?")[0].rstrip("/").split("/")[-1] or "upload"
+            try:
+                m, dup = await ingest_media(db, Path(tmp), digest, size, name, "")
+            except MediaError as e:
+                raise ToolError(e.message)
+            # Videos werden im Hintergrund konvertiert: kurz warten, damit media_id direkt nutzbar ist
+            deadline = asyncio.get_running_loop().time() + VIDEO_WAIT_S
+            while m.status == "processing" and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(1)
+                db.expire_all()
+                m = db.get(MediaAsset, m.id) or m
+            if m.status == "error":
+                raise ToolError(f"Konvertierung fehlgeschlagen: {m.error_message or 'Fehler'}")
+            out = {"media_id": m.id, "url": f"/api/media/{m.id}/file", "mime_type": m.mime, "size_bytes": m.size_bytes,
+                   "status": m.status, "deduplicated": dup}
+            if m.status == "processing":
+                out["note"] = "Video wird noch konvertiert – später per list_media prüfen (status=ready), erst dann in eine Playlist legen."
+            return out
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)

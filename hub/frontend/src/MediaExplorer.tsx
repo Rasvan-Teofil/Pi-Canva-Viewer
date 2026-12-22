@@ -39,6 +39,12 @@ export type ExplorerProps = {
   onAddToScreen?: (m: Media, deviceId: string) => Promise<void>;
 };
 
+function StatusBadge({ m }: { m: Media }) {
+  if (m.status === "processing") return <span className="pill st wait"><span className="spin sm" />Wird konvertiert …</span>;
+  if (m.status === "error") return <span className="pill st err" title={m.error_message || "Konvertierung fehlgeschlagen"}>Fehler</span>;
+  return null;
+}
+
 export default function MediaExplorer({ media, folders, devices, onChange, toast, pick, onAddToScreen }: ExplorerProps) {
   const [sel, setSel] = useState<string>(ALL);
   const [q, setQ] = useState("");
@@ -54,6 +60,13 @@ export default function MediaExplorer({ media, folders, devices, onChange, toast
   const [light, setLight] = useState<Media | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   useEffect(() => { localStorage.setItem("hub_media_view", view); }, [view]);
+  // Solange Videos konvertiert werden: Liste alle 2,5 s aktualisieren
+  const converting = media.some((m) => m.status === "processing");
+  useEffect(() => {
+    if (!converting) return;
+    const t = setInterval(onChange, 2500);
+    return () => clearInterval(t);
+  }, [converting, onChange]);
 
   const err = (e: unknown) => toast(e instanceof ApiError || e instanceof Error ? e.message : "Fehler", true);
   const base = pick?.type ? media.filter((m) => m.mime.startsWith(pick.type!)) : media;
@@ -110,9 +123,15 @@ export default function MediaExplorer({ media, folders, devices, onChange, toast
     },
   });
 
+  const openMedia = (m: Media) => { if (!m.status || m.status === "ready") setLight(m); };
+  const choose = (m: Media) => {
+    if (m.status === "processing") return toast("Video wird noch konvertiert – gleich nochmal versuchen", true);
+    if (m.status === "error") return toast(m.error_message || "Konvertierung fehlgeschlagen", true);
+    pick?.onPick(m);
+  };
   const renderActions = (m: Media) => (
     <div className="m-actions" onClick={(e) => e.stopPropagation()}>
-      {!pick && onAddToScreen && (
+      {!pick && onAddToScreen && (!m.status || m.status === "ready") && (
         <Menu title="Auf Screen hinzufügen" trigger={(open) => <button className="btn sm primary-soft" onClick={open}><Icon n="screenplus" size={15} />Auf Screen</button>}>
           {(close) => devices.length === 0 ? <div className="menu-empty">Noch kein Screen freigegeben</div> : devices.map((d) => (
             <button key={d.id} className="menu-i" onClick={async () => { close(); try { await onAddToScreen(m, d.id); toast("Zu „" + (d.name || "Screen") + "“ hinzugefügt"); onChange(); } catch (e) { err(e); } }}>
@@ -180,7 +199,7 @@ export default function MediaExplorer({ media, folders, devices, onChange, toast
               <button className={view === "list" ? "on" : ""} title="Listenansicht" aria-label="Listenansicht" onClick={() => setView("list")}><Icon n="list" size={16} /></button>
             </div>
             <button className="btn primary" onClick={() => fileRef.current?.click()}><Icon n="upload" size={16} />Hochladen</button>
-            <input ref={fileRef} type="file" hidden multiple accept="image/jpeg,image/png,image/webp,video/mp4,video/webm" onChange={(e) => { upload(e.target.files); e.target.value = ""; }} />
+            <input ref={fileRef} type="file" hidden multiple accept="image/jpeg,image/png,image/svg+xml,image/webp,image/heic,image/heif,.heic,.heif,.jpg,.jpeg,.png,.svg,.webp,video/mp4,video/quicktime,video/webm,video/x-msvideo,.mp4,.mov,.webm,.avi" onChange={(e) => { upload(e.target.files); e.target.value = ""; }} />
           </div>
         </div>
 
@@ -190,22 +209,22 @@ export default function MediaExplorer({ media, folders, devices, onChange, toast
             <div className="empty-drop" onClick={() => fileRef.current?.click()}>
               <Icon n="upload" size={30} />
               <b>{q ? "Keine Treffer" : "Hier ist noch nichts"}</b>
-              <span>{q ? "Andere Suche oder anderen Ordner probieren." : "Dateien hierher ziehen oder klicken – JPG, PNG, WebP, MP4, WebM" + (curFolder ? " (landen in „" + curFolder + "“)" : "")}</span>
+              <span>{q ? "Andere Suche oder anderen Ordner probieren." : "Dateien hierher ziehen oder klicken – JPG, PNG, SVG, HEIF/HEIC, WEBP, MP4, MOV, WEBM, AVI" + (curFolder ? " (landen in „" + curFolder + "“)" : "")}</span>
             </div>
           ) : view === "grid" ? (
             <div className="m-grid">
               {list.map((m) => (
                 <article key={m.id} className={"m-card" + (pick ? " pickable" : "")} draggable onDragStart={(e) => { e.dataTransfer.setData(DRAG, String(m.id)); e.dataTransfer.effectAllowed = "move"; }}
-                  onClick={() => (pick ? pick.onPick(m) : setLight(m))}>
+                  onClick={() => (pick ? choose(m) : openMedia(m))}>
                   <div className="m-thumb">
                     <MediaPreview m={m} />
                     <span className={"pill type " + (m.mime.startsWith("video") ? "vid" : "img")}>{m.mime.startsWith("video") ? "VIDEO" : "BILD"}</span>
-                    <span className="pill size">{fmtSize(m.size_bytes)}</span>
+                    {m.status && m.status !== "ready" ? <span className="pill-st"><StatusBadge m={m} /></span> : <span className="pill size">{fmtSize(m.size_bytes)}</span>}
                     {pick && <span className="pick-cta">Auswählen</span>}
                   </div>
                   <div className="m-meta">
                     <div className="m-name" title={m.filename}>{m.filename}</div>
-                    <div className="m-sub">{m.width ? m.width + "×" + m.height : m.mime.replace("video/", "").toUpperCase()}{m.folder && sel === ALL ? " · " + m.folder : ""}{m.used_in ? " · in " + m.used_in + (m.used_in === 1 ? " Slide" : " Slides") : ""}</div>
+                    <div className="m-sub">{m.status === "error" ? <span className="err-t" title={m.error_message || ""}>{m.error_message || "Konvertierung fehlgeschlagen"}</span> : null}{m.status === "error" ? "" : m.width ? m.width + "×" + m.height : m.mime.replace("video/", "").toUpperCase()}{m.folder && sel === ALL ? " · " + m.folder : ""}{m.used_in ? " · in " + m.used_in + (m.used_in === 1 ? " Slide" : " Slides") : ""}</div>
                   </div>
                   {!pick && renderActions(m)}
                 </article>
@@ -215,11 +234,11 @@ export default function MediaExplorer({ media, folders, devices, onChange, toast
             <div className="m-list">
               <div className="ml-head"><span /><span>Name</span><span>Typ</span><span>Größe</span><span>Ordner</span><span /></div>
               {list.map((m) => (
-                <div key={m.id} className="ml-row" draggable onDragStart={(e) => { e.dataTransfer.setData(DRAG, String(m.id)); e.dataTransfer.effectAllowed = "move"; }} onClick={() => (pick ? pick.onPick(m) : setLight(m))}>
+                <div key={m.id} className="ml-row" draggable onDragStart={(e) => { e.dataTransfer.setData(DRAG, String(m.id)); e.dataTransfer.effectAllowed = "move"; }} onClick={() => (pick ? choose(m) : openMedia(m))}>
                   <div className="ml-th"><MediaPreview m={m} /></div>
                   <div className="ml-name"><b title={m.filename}>{m.filename}</b><span className="muted">{[m.width ? m.width + "×" + m.height : m.mime.replace("video/", "").toUpperCase(), m.used_in ? "in " + m.used_in + (m.used_in === 1 ? " Slide" : " Slides") : ""].filter(Boolean).join(" · ")}</span></div>
                   <span><span className={"pill type " + (m.mime.startsWith("video") ? "vid" : "img")}>{m.mime.startsWith("video") ? "VIDEO" : "BILD"}</span></span>
-                  <span className="muted">{fmtSize(m.size_bytes)}</span>
+                  <span className="muted">{m.status && m.status !== "ready" ? <StatusBadge m={m} /> : fmtSize(m.size_bytes)}</span>
                   <span className="muted">{m.folder || "–"}</span>
                   {pick ? <span className="btn sm primary-soft">Auswählen</span> : renderActions(m)}
                 </div>

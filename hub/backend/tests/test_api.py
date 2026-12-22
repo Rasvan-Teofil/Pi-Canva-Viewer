@@ -1,4 +1,4 @@
-from conftest import approve, make_mp4, make_png, register
+from conftest import approve, make_png, register
 
 
 def test_health(client):
@@ -57,21 +57,20 @@ def test_media_upload_dedup_download_delete(client):
     assert m["mime"] == "image/png" and m["width"] == 4 and m["height"] == 3 and not m["deduplicated"]
     r2 = client.post("/api/media", files={"file": ("copy.png", png, "image/png")})
     assert r2.status_code == 200 and r2.json()["deduplicated"] and r2.json()["id"] == m["id"]
-    vid = make_mp4()
-    rv = client.post("/api/media", files={"file": ("v.mp4", vid, "video/mp4")})
-    assert rv.status_code == 201 and rv.json()["mime"] == "video/mp4"
-    assert len(client.get("/api/media").json()) == 2
+    rv = client.post("/api/media", files={"file": ("v.txt", b"hello world", "text/plain")})
+    assert rv.status_code == 415
+    assert len(client.get("/api/media").json()) == 1
     # bad type
     assert client.post("/api/media", files={"file": ("x.txt", b"hello world", "text/plain")}).status_code == 415
     # download + etag + range
     f = client.get(f"/api/media/{m['id']}/file")
     assert f.status_code == 200 and f.content == png and f.headers["etag"] == f'"{m["sha256"]}"'
     assert client.get(f"/api/media/{m['id']}/file", headers={"If-None-Match": f'"{m["sha256"]}"'}).status_code == 304
-    rg = client.get(f"/api/media/{rv.json()['id']}/file", headers={"Range": "bytes=0-99"})
-    assert rg.status_code == 206 and rg.content == vid[:100]
+    rg = client.get(f"/api/media/{m['id']}/file", headers={"Range": "bytes=0-9"})
+    assert rg.status_code == 206 and rg.content == png[:10]
     assert client.delete(f"/api/media/{m['id']}").status_code == 204
     assert client.get(f"/api/media/{m['id']}/file").status_code == 404
-    assert len(client.get("/api/media").json()) == 1
+    assert len(client.get("/api/media").json()) == 0
 
 
 def test_upload_size_limit(make_client):

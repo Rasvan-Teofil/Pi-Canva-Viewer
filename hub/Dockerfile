@@ -14,6 +14,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TZ=Europe/Berlin
 
 WORKDIR /app
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
 COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt \
  && useradd --uid 1000 --create-home hub \

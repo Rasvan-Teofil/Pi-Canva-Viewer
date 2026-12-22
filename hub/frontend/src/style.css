@@ -229,3 +229,17 @@ select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='ht
 .copyrow{display:flex;align-items:center;gap:10px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 8px 8px 12px;margin-bottom:10px}.copyrow code{flex:1;font-family:ui-monospace,Menlo,monospace;font-size:13px}
 .code{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:12px;font:12.5px/1.5 ui-monospace,Menlo,monospace;color:#b7c4dd;margin:0 0 10px;overflow:auto}
 .login{height:100vh;display:grid;place-items:center}.login .card{width:340px;display:flex;flex-direction:column;align-items:stretch;gap:12px;text-align:center}.login .logo.big{align-self:center;margin-bottom:0}.err{color:#fca5a5}
+
+/* ---------- Medien: Konvertierung ---------- */
+.mp-state{display:grid;place-items:center;background:#0b0c0f;color:var(--dim)}
+.mp-state.err{color:var(--red);background:rgba(239,68,68,.08)}
+.spin{width:22px;height:22px;border-radius:50%;border:2px solid var(--line2);border-top-color:var(--blue2);animation:spin .8s linear infinite;display:inline-block}
+.spin.sm{width:11px;height:11px;border-width:2px;margin-right:6px}
+@keyframes spin{to{transform:rotate(360deg)}}
+.pill.st{display:inline-flex;align-items:center;font-weight:600;letter-spacing:0;border-color:transparent}
+.pill.st.wait{color:#9cc0ff;background:var(--blue-bg);animation:pulse 1.6s ease-in-out infinite}
+.pill.st.err{color:#fca5a5;background:rgba(239,68,68,.16);cursor:help}
+.m-thumb .pill-st{position:absolute;bottom:8px;right:8px;max-width:calc(100% - 16px)}
+.m-thumb .pill-st .pill{backdrop-filter:blur(6px);background-color:rgba(10,12,16,.72)}
+.err-t{color:#fca5a5}
+@keyframes pulse{50%{opacity:.6}}

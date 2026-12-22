@@ -68,6 +68,9 @@ class MediaAsset(Base):
     height: Mapped[int | None] = mapped_column(Integer, nullable=True)
     duration_s: Mapped[float | None] = mapped_column(Float, nullable=True)
     folder: Mapped[str] = mapped_column(String, default="", server_default="")
+    status: Mapped[str] = mapped_column(String, default="ready", server_default="ready")  # ready / processing / error
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    thumb_path: Mapped[str | None] = mapped_column(String, nullable=True)  # relativ zu media_dir, z. B. thumbs/12.jpg
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

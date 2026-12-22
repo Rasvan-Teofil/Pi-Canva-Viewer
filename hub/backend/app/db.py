@@ -10,6 +10,12 @@ def _migrate(engine):
         cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(media_assets)").fetchall()}
         if "folder" not in cols:
             conn.exec_driver_sql("ALTER TABLE media_assets ADD COLUMN folder TEXT NOT NULL DEFAULT ''")
+        if "status" not in cols:
+            conn.exec_driver_sql("ALTER TABLE media_assets ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'")
+        if "error_message" not in cols:
+            conn.exec_driver_sql("ALTER TABLE media_assets ADD COLUMN error_message TEXT")
+        if "thumb_path" not in cols:
+            conn.exec_driver_sql("ALTER TABLE media_assets ADD COLUMN thumb_path TEXT")
 
 
 def make_engine(db_path):

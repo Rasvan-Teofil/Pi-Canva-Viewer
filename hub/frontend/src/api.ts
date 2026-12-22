@@ -14,7 +14,7 @@ export type ItemIn = Omit<Item, "id" | "media">;
 export type Folder = { name: string; count: number; created_at: string | null };
 export type Schedule = { tv_on: string; tv_off: string; days: string; enabled: boolean };
 export type Config = { version: number; items: Item[]; schedule: Schedule | null; nav_hide_s: number; rotation_enabled: boolean };
-export type Media = { id: number; filename: string; mime: string; size_bytes: number; width: number | null; height: number | null; duration_s: number | null; url: string; used_in?: number; folder: string; created_at?: string | null };
+export type Media = { id: number; filename: string; mime: string; size_bytes: number; width: number | null; height: number | null; duration_s: number | null; url: string; used_in?: number; folder: string; created_at?: string | null; status?: "ready" | "processing" | "error"; error_message?: string | null; has_thumb?: boolean; thumb_url?: string | null };
 
 export class ApiError extends Error { constructor(public status: number, msg: string, public data?: unknown) { super(msg); } }
 const TK = "hub_admin_token";

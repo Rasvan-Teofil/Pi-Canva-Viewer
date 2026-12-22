@@ -1,4 +1,5 @@
 """ICF Space Screen Hub v2 – FastAPI backend (Phase 1)."""
+import asyncio
 import hashlib
 import json
 import os
@@ -21,13 +22,15 @@ from . import __version__
 from .config import Settings, load_settings
 from .db import make_engine
 from .models import Device, MediaAsset, MediaFolder, PlaylistItem, Schedule, utcnow
+from .transcode import ALLOWED_HINT, MediaError, detect_kind, process_image, transcode_video
 from .ws import ConnectionManager
 
 ITEM_TYPES = ("image", "video", "canva", "web_embed", "verse_board")
 COMMANDS = ("tv_on", "tv_off", "goto", "switch_view", "reload", "reboot", "screenshot")
 ALLOWED_MIME = {
     "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
-    "video/mp4": ".mp4", "video/webm": ".webm",
+    "image/svg+xml": ".svg",
+    "video/mp4": ".mp4", "video/webm": ".webm",  # webm nur noch Altbestand (neue Videos werden zu MP4)
 }
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 DAYS_RE = re.compile(r"^[1-7](-[1-7])?(,[1-7](-[1-7])?)*$")
@@ -37,46 +40,18 @@ def sha256_hex(s: str) -> str:
     return hashlib.sha256(s.encode()).hexdigest()
 
 
-def sniff_mime(head: bytes) -> str | None:
-    if head.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if head.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        return "image/webp"
-    if head[4:8] == b"ftyp":
-        return "video/mp4"
-    if head.startswith(b"\x1a\x45\xdf\xa3"):
-        return "video/webm"
-    return None
+def hash_file(path: Path) -> tuple[str, int]:
+    h, n = hashlib.sha256(), 0
+    with path.open("rb") as f:
+        while chunk := f.read(1024 * 1024):
+            h.update(chunk)
+            n += len(chunk)
+    return h.hexdigest(), n
 
 
-def image_size(path: Path, mime: str) -> tuple[int | None, int | None]:
-    try:
-        data = path.open("rb").read(64 * 1024)
-        if mime == "image/png":
-            return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
-        if mime == "image/webp":
-            if data[12:16] == b"VP8X":
-                return 1 + int.from_bytes(data[24:27], "little"), 1 + int.from_bytes(data[27:30], "little")
-            if data[12:16] == b"VP8 ":
-                return int.from_bytes(data[26:28], "little") & 0x3FFF, int.from_bytes(data[28:30], "little") & 0x3FFF
-            if data[12:16] == b"VP8L":
-                b = data[21:25]
-                return 1 + (((b[1] & 0x3F) << 8) | b[0]), 1 + (((b[3] & 0xF) << 10) | (b[2] << 2) | ((b[1] & 0xC0) >> 6))
-        if mime == "image/jpeg":
-            i = 2
-            while i < len(data) - 9:
-                if data[i] != 0xFF:
-                    i += 1
-                    continue
-                marker = data[i + 1]
-                if marker in (0xC0, 0xC1, 0xC2):
-                    return int.from_bytes(data[i + 7:i + 9], "big"), int.from_bytes(data[i + 5:i + 7], "big")
-                i += 2 + int.from_bytes(data[i + 2:i + 4], "big")
-    except Exception:
-        pass
-    return None, None
+def with_ext(name: str, ext: str) -> str:
+    stem = Path(name).stem or "upload"
+    return stem + ext
 
 
 # ---------- Schemas ----------
@@ -171,8 +146,98 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     engine, SessionLocal = make_engine(settings.db_path)
     manager = ConnectionManager()
 
+    incoming_dir = settings.media_dir / ".incoming"
+    thumb_dir = settings.media_dir / "thumbs"
+    for _d in (incoming_dir, thumb_dir):
+        _d.mkdir(parents=True, exist_ok=True)
+    jobs: set[asyncio.Task] = set()
+    job_sem: list[asyncio.Semaphore] = []  # lazy: gehört zur laufenden Event-Loop
+
+    def raw_path(sha: str) -> Path:
+        return incoming_dir / f"{sha}.src"
+
+    def set_error(db: Session, m: MediaAsset, msg: str):
+        m.status, m.error_message, m.thumb_path = "error", msg[:200], None
+        db.commit()
+        raw_path(m.sha256).unlink(missing_ok=True)
+
+    def transcode_asset(mid: int) -> None:
+        """Läuft im Thread: Rohdatei -> Pi-freundliches MP4 + Thumbnail, danach atomar austauschen."""
+        out = thumb_tmp = None
+        try:
+            with SessionLocal() as db:
+                m = db.get(MediaAsset, mid)
+                if m is None or m.status != "processing":
+                    return
+                raw = raw_path(m.sha256)
+                if not raw.is_file():
+                    set_error(db, m, "Originaldatei fehlt")
+                    return
+                out = incoming_dir / f"{mid}.out.mp4"
+                thumb_tmp = incoming_dir / f"{mid}.thumb.jpg"
+                try:
+                    info = transcode_video(raw, out, thumb_tmp)
+                except Exception as e:  # ffmpeg-/Probe-Fehler, Timeout ... -> Status error, Server läuft weiter
+                    msg = str(e) if e.args else type(e).__name__
+                    if "Timeout" in type(e).__name__ or "timed out" in msg:
+                        msg = "Konvertierung dauerte zu lange"
+                    db.expire_all()
+                    m = db.get(MediaAsset, mid)
+                    if m is not None:  # sonst währenddessen gelöscht
+                        set_error(db, m, "Konvertierung fehlgeschlagen: " + msg)
+                    return
+                new_sha, new_size = hash_file(out)
+                db.expire_all()
+                m = db.get(MediaAsset, mid)
+                if m is None:  # währenddessen gelöscht
+                    return
+                dup = db.scalar(select(MediaAsset).where(MediaAsset.sha256 == new_sha, MediaAsset.id != mid))
+                if dup is not None:
+                    set_error(db, m, f"Identisches Video ist schon in der Mediathek („{dup.filename}“)")
+                    return
+                old_sha = m.sha256
+                os.replace(out, settings.media_dir / f"{new_sha}.mp4")
+                thumb_rel = None
+                if info["has_thumb"]:
+                    thumb_rel = f"thumbs/{mid}.jpg"
+                    os.replace(thumb_tmp, settings.media_dir / thumb_rel)
+                m.sha256, m.size_bytes, m.mime = new_sha, new_size, "video/mp4"
+                m.width, m.height, m.duration_s = info["width"], info["height"], info["duration"]
+                m.thumb_path, m.status, m.error_message = thumb_rel, "ready", None
+                try:
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    (settings.media_dir / f"{new_sha}.mp4").unlink(missing_ok=True)
+                    set_error(db, m, "Konvertierung fehlgeschlagen: Speichern nicht möglich")
+                    return
+                raw_path(old_sha).unlink(missing_ok=True)
+        finally:
+            for p in (out, thumb_tmp):
+                if p is not None:
+                    p.unlink(missing_ok=True)
+
+    def start_job(mid: int) -> None:
+        async def _go():
+            if not job_sem:
+                job_sem.append(asyncio.Semaphore(max(1, int(os.getenv("TRANSCODE_JOBS", "1")))))
+            async with job_sem[0]:
+                try:
+                    await asyncio.to_thread(transcode_asset, mid)
+                except Exception:  # darf den Server nie beeinträchtigen
+                    with SessionLocal() as db:
+                        m = db.get(MediaAsset, mid)
+                        if m is not None and m.status == "processing":
+                            set_error(db, m, "Konvertierung fehlgeschlagen: interner Fehler")
+        t = asyncio.get_running_loop().create_task(_go())
+        jobs.add(t)
+        t.add_done_callback(jobs.discard)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        with SessionLocal() as db:  # nach Neustart unfertige Konvertierungen fortsetzen
+            for m in db.scalars(select(MediaAsset).where(MediaAsset.status == "processing")).all():
+                start_job(m.id)
         yield
         engine.dispose()
 
@@ -217,6 +282,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "sha256": m.sha256, "width": m.width, "height": m.height, "duration_s": m.duration_s,
             "created_at": m.created_at.isoformat() if m.created_at else None,
             "url": f"/api/media/{m.id}/file", "folder": m.folder or "",
+            "status": m.status or "ready", "error_message": m.error_message,
+            "has_thumb": bool(m.thumb_path), "thumb_url": f"/api/media/{m.id}/thumb" if m.thumb_path else None,
         }
         if db is not None:
             out["used_in"] = db.scalar(select(func.count()).select_from(PlaylistItem).where(PlaylistItem.media_id == m.id))
@@ -369,6 +436,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     raise HTTPException(422, f"Item {i}: Medium {it.media_id} existiert nicht")
                 if not m.mime.startswith(it.type):
                     raise HTTPException(422, f"Item {i}: Medium ist kein {it.type}")
+                if m.status != "ready":
+                    raise HTTPException(409, f"Item {i}: Medium ist noch nicht bereit ({'wird konvertiert' if m.status == 'processing' else 'Konvertierung fehlgeschlagen'})")
             elif it.type in ("canva", "web_embed") and not it.url:
                 raise HTTPException(422, f"Item {i}: url erforderlich")
         try:
@@ -513,6 +582,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def list_media(db: Session = Depends(get_db)):
         return [media_out(m, db) for m in db.scalars(select(MediaAsset).order_by(MediaAsset.created_at.desc()))]
 
+    async def ingest_media(db: Session, tmp: Path, digest: str, size: int, filename: str | None, folder: str) -> tuple[MediaAsset, bool]:
+        """Gemeinsame Pipeline für Upload und MCP-URL-Import. Gibt (Medium, deduplicated) zurück."""
+        def read_head() -> bytes:
+            with tmp.open("rb") as f:
+                return f.read(8192)
+        name = Path(filename or "").name or "upload"
+        det = detect_kind(await asyncio.to_thread(read_head), name)
+        if det is None:
+            raise MediaError(415, ALLOWED_HINT)
+        kind, mime = det
+        existing = db.scalar(select(MediaAsset).where(MediaAsset.sha256 == digest))
+        if existing is not None:
+            return existing, True
+        if kind == "video":
+            os.replace(tmp, raw_path(digest))
+            m = MediaAsset(filename=with_ext(name, ".mp4"), mime="video/mp4", size_bytes=size, sha256=digest,
+                           folder=folder, status="processing")
+            db.add(m)
+            ensure_folder(db, folder)
+            db.commit()
+            start_job(m.id)
+            return m, False
+        res = await asyncio.to_thread(process_image, tmp, kind, mime, settings.media_dir)
+        final_digest, final_size = digest, size
+        if res.changed:
+            final_digest, final_size = await asyncio.to_thread(hash_file, res.path)
+            existing = db.scalar(select(MediaAsset).where(MediaAsset.sha256 == final_digest))
+            if existing is not None:
+                res.path.unlink(missing_ok=True)
+                return existing, True
+        os.replace(res.path, settings.media_dir / f"{final_digest}{res.ext}")
+        if kind == "heif":
+            name = with_ext(name, res.ext)
+        m = MediaAsset(filename=name, mime=res.mime, size_bytes=final_size, sha256=final_digest,
+                       width=res.width, height=res.height, folder=folder)
+        db.add(m)
+        ensure_folder(db, folder)
+        db.commit()
+        return m, False
+
     @app.post("/api/media", dependencies=[Depends(require_admin)], status_code=201)
     async def upload_media(file: UploadFile = File(...), folder: str = Form(default=""), db: Session = Depends(get_db)):
         try:
@@ -522,57 +631,67 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         limit = settings.max_upload_mb * 1024 * 1024
         h = hashlib.sha256()
         size = 0
-        head = b""
         fd, tmp = tempfile.mkstemp(dir=settings.media_dir, suffix=".part")
         try:
             with os.fdopen(fd, "wb") as out:
                 while chunk := await file.read(1024 * 1024):
-                    if not head:
-                        head = chunk[:32]
                     size += len(chunk)
                     if size > limit:
                         raise HTTPException(413, f"Maximal {settings.max_upload_mb} MB")
                     h.update(chunk)
                     out.write(chunk)
-            mime = sniff_mime(head)
-            if mime is None or mime not in ALLOWED_MIME:
-                raise HTTPException(415, "Erlaubt: JPG, PNG, WebP, MP4, WebM")
-            digest = h.hexdigest()
-            existing = db.scalar(select(MediaAsset).where(MediaAsset.sha256 == digest))
-            if existing is not None:
-                os.unlink(tmp)
-                return JSONResponse(status_code=200, content={**media_out(existing, db), "deduplicated": True})
-            target = settings.media_dir / f"{digest}{ALLOWED_MIME[mime]}"
-            os.replace(tmp, target)
-            w, hgt = image_size(target, mime) if mime.startswith("image/") else (None, None)
-            name = Path(file.filename or f"upload{ALLOWED_MIME[mime]}").name
-            m = MediaAsset(filename=name, mime=mime, size_bytes=size, sha256=digest, width=w, height=hgt, folder=folder)
-            db.add(m)
-            ensure_folder(db, folder)
-            db.commit()
+            try:
+                m, dup = await ingest_media(db, Path(tmp), h.hexdigest(), size, file.filename, folder)
+            except MediaError as e:
+                raise HTTPException(e.status, e.message)
+            if dup:
+                return JSONResponse(status_code=200, content={**media_out(m, db), "deduplicated": True})
             return {**media_out(m, db), "deduplicated": False}
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
 
     def media_path(m: MediaAsset) -> Path:
+        if m.status == "processing":
+            return raw_path(m.sha256)
         return settings.media_dir / f"{m.sha256}{ALLOWED_MIME.get(m.mime, '')}"
+
+    def media_auth(db: Session, authorization, x_admin_token, token):
+        if not is_admin(authorization, x_admin_token) and device_by_token(db, bearer(authorization) or token) is None:
+            raise HTTPException(401, "Token erforderlich")
 
     @app.get("/api/media/{media_id}/file")
     def media_file(media_id: int, request: Request, db: Session = Depends(get_db),
                    authorization: str | None = Header(default=None), x_admin_token: str | None = Header(default=None),
                    token: str | None = None):
-        if not is_admin(authorization, x_admin_token) and device_by_token(db, bearer(authorization) or token) is None:
-            raise HTTPException(401, "Token erforderlich")
+        media_auth(db, authorization, x_admin_token, token)
         m = db.get(MediaAsset, media_id)
         if m is None or not media_path(m).is_file():
             raise HTTPException(404, "Medium nicht gefunden")
+        if m.status != "ready":
+            raise HTTPException(409, "Medium wird noch konvertiert" if m.status == "processing" else "Konvertierung fehlgeschlagen")
         etag = f'"{m.sha256}"'
         if request.headers.get("if-none-match") == etag:
             return Response(status_code=304, headers={"ETag": etag})
+        headers = {"ETag": etag, "Cache-Control": "public, max-age=31536000, immutable"}
+        if m.mime == "image/svg+xml":  # Skripte in direkt geöffneten SVGs sperren
+            headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
         return FileResponse(media_path(m), media_type=m.mime, filename=m.filename,
-                            content_disposition_type="inline",
-                            headers={"ETag": etag, "Cache-Control": "public, max-age=31536000, immutable"})
+                            content_disposition_type="inline", headers=headers)
+
+    @app.get("/api/media/{media_id}/thumb")
+    def media_thumb(media_id: int, request: Request, db: Session = Depends(get_db),
+                    authorization: str | None = Header(default=None), x_admin_token: str | None = Header(default=None),
+                    token: str | None = None):
+        media_auth(db, authorization, x_admin_token, token)
+        m = db.get(MediaAsset, media_id)
+        p = settings.media_dir / m.thumb_path if m is not None and m.thumb_path else None
+        if p is None or not p.is_file():
+            raise HTTPException(404, "Keine Vorschau vorhanden")
+        etag = f'"{m.sha256}-t"'
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+        return FileResponse(p, media_type="image/jpeg", headers={"ETag": etag, "Cache-Control": "public, max-age=86400"})
 
     @app.delete("/api/media/{media_id}", dependencies=[Depends(require_admin)], status_code=204)
     def delete_media(media_id: int, db: Session = Depends(get_db)):
@@ -582,10 +701,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         used = db.scalars(select(PlaylistItem.device_id).where(PlaylistItem.media_id == media_id)).all()
         if used:
             raise HTTPException(409, {"detail": "Medium wird in Playlists verwendet", "devices": sorted(set(used))})
-        path = media_path(m)
+        paths = [media_path(m), raw_path(m.sha256)]
+        if m.thumb_path:
+            paths.append(settings.media_dir / m.thumb_path)
         db.delete(m)
         db.commit()
-        path.unlink(missing_ok=True)
+        for p in paths:
+            p.unlink(missing_ok=True)
         return Response(status_code=204)
 
     # ---------- WebSocket ----------
@@ -659,7 +781,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .mcp import build_router
     app.include_router(build_router(settings, SessionLocal, manager, {
         "device_out": device_out, "config_out": config_out, "push_config": push_config, "media_out": media_out,
-        "sniff_mime": sniff_mime, "image_size": image_size, "allowed_mime": ALLOWED_MIME,
+        "ingest_media": ingest_media, "get_job_tasks": lambda: jobs,
     }))
 
     # ---------- Static frontend ----------

@@ -30,10 +30,21 @@ export function useScreenshot(id: string, version: number): string | null {
   return src;
 }
 
-export function MediaPreview({ m, controls = false, className = "" }: { m: Pick<Media, "url" | "mime" | "filename">; controls?: boolean; className?: string }) {
-  const src = useMediaSrc(m.url);
+export function MediaPreview({ m, controls = false, className = "" }: { m: Pick<Media, "url" | "mime" | "filename"> & Partial<Pick<Media, "status" | "error_message" | "thumb_url">>; controls?: boolean; className?: string }) {
+  const isVideo = m.mime.startsWith("video");
+  const ready = !m.status || m.status === "ready";
+  // Raster: Vorschaubild statt Video-Decoder, solange kein Player (Lightbox) gebraucht wird
+  const useThumb = isVideo && !controls && !!m.thumb_url;
+  const src = useMediaSrc(ready ? (useThumb ? m.thumb_url : m.url) : null);
+  if (!ready) {
+    return (
+      <div className={"mp mp-state " + (m.status === "error" ? "err" : "wait") + " " + className} title={m.status === "error" ? m.error_message || "Konvertierung fehlgeschlagen" : undefined}>
+        {m.status === "error" ? <Icon n="video" size={22} /> : <span className="spin" />}
+      </div>
+    );
+  }
   if (!src) return <div className={"mp skeleton " + className} />;
-  return m.mime.startsWith("video")
+  return isVideo && !useThumb
     ? <video className={"mp " + className} src={src + (controls ? "" : "#t=0.5")} muted controls={controls} preload="metadata" playsInline />
     : <img className={"mp " + className} src={src} alt={m.filename} loading="lazy" />;
 }
