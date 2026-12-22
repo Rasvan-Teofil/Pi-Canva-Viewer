@@ -121,7 +121,7 @@ export default function ScreenPanel(p: Props) {
             <h1>{dev.name || "Screen"}</h1>
             {dev.room && dev.room !== dev.name && <span className="pill room">{dev.room}</span>}
             <span className={"badge " + (dev.online ? "ok" : "off")}><i />{dev.online ? "Online" : "Offline"}</span>
-            {dev.active_schedule_label && <span className="pill sched"><Icon n="clock" size={11} />Zeitplan aktiv: {dev.active_schedule_label}</span>}
+            {dev.active_schedule_label && <span className="pill active-sched"><Icon n="clock" size={11} />Zeitplan aktiv: {dev.active_schedule_label}</span>}
           </div>
           <div className="sc-actions">
             <button className="ibtn" title="TV einschalten" aria-label="TV einschalten" disabled={off} onClick={() => cmd("tv_on", {}, "TV wird eingeschaltet")}><Icon n="tvon" /></button>

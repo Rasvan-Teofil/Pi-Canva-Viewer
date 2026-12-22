@@ -138,7 +138,7 @@ function OverviewCard({
 
         <div className="ov-info">
           {dev.active_schedule_label ? (
-            <span className="pill sched"><Icon n="clock" size={11} />Zeitplan: {dev.active_schedule_label}</span>
+            <span className="pill active-sched"><Icon n="clock" size={11} />Zeitplan: {dev.active_schedule_label}</span>
           ) : (
             <span className="muted small">
               {dev.active_playlist_name ? dev.active_playlist_name : "Keine Playlist"}

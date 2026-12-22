@@ -23,6 +23,7 @@ export function useMediaSrc(path: string | null | undefined): string | null {
 export function useScreenshot(id: string, version: number): string | null {
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
+    if (version < 0) { setSrc(null); return; }
     let alive = true; let url = "";
     blobUrl("/api/devices/" + id + "/screenshot").then((u) => { url = u; if (alive) setSrc(u); else URL.revokeObjectURL(u); }).catch(() => alive && setSrc(null));
     return () => { alive = false; if (url) URL.revokeObjectURL(url); };

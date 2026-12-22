@@ -163,7 +163,7 @@ export function RoomContentSchedules({
                 <div className="cs-main">
                   <div className="cs-title">
                     <b>{cs.label || cs.playlist_name}</b>
-                    {cs.is_active && <span className="pill sched">Aktiv</span>}
+                    {cs.is_active && <span className="pill active-sched">Aktiv</span>}
                     {cs.priority > 0 && <span className="pill">Prio {cs.priority}</span>}
                   </div>
                   <span className="muted small">
@@ -259,7 +259,7 @@ export function WeeklyCalendarView({
             <div key={dayName} className={"cal-col" + (dNum === todayIso ? " today" : "")}>
               <div className="cal-col-h">
                 <b>{dayName}</b>
-                {dNum === todayIso && <span className="pill sched">Heute</span>}
+                {dNum === todayIso && <span className="pill active-sched">Heute</span>}
               </div>
               <div className="cal-slots">
                 {slots.length === 0 ? (
@@ -300,7 +300,7 @@ export function WeeklyCalendarView({
                   <div className="cs-title">
                     <b>{cs.label || cs.playlist_name}</b>
                     <span className="pill">{cs.device_name}</span>
-                    {cs.is_active && <span className="pill sched">Aktiv</span>}
+                    {cs.is_active && <span className="pill active-sched">Aktiv</span>}
                   </div>
                   <span className="muted small">
                     {daysLabel(cs.days)} · {cs.start_time} – {cs.end_time} Uhr · Playlist: <b>{cs.playlist_name}</b>

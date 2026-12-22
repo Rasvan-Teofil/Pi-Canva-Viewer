@@ -97,23 +97,41 @@ export default function App() {
       </form></div>
     );
 
+  const approved = devices.filter((d) => d.status === "approved");
+  const online = approved.filter((d) => d.online).length;
   const pending = devices.filter((d) => d.status === "pending").length;
+
   return (
     <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="logo"><Icon n="monitor" size={15} /></span>
+          <b>Space Screens</b>
+          <span className="brand-sub">ICF Heilbronn</span>
+        </div>
+        <div className="top-r">
+          <span className={"online-pill" + (approved.length && online === approved.length ? " all" : online ? "" : " none")}>
+            <i />{online}/{approved.length} Screens online
+          </span>
+          {getToken() && (
+            <button className="top-tok" title="Abmelden" onClick={() => { setToken(""); location.reload(); }}>
+              <Icon n="lock" size={14} />Geschützt
+            </button>
+          )}
+        </div>
+      </header>
+
       <nav className="rail" aria-label="Hauptnavigation">
-        <a className="logo" href="#/overview" title="Space Screens"><Icon n="monitor" size={20} /></a>
         {RAIL.map((r) => (
-          <a key={r.k} href={r.h} className={"rail-b" + (route.tab === r.k ? " on" : "")} title={r.l} aria-label={r.l}>
+          <a key={r.k} href={r.h} className={route.tab === r.k ? "on" : ""} title={r.l} aria-label={r.l}>
             <Icon n={r.i} size={20} />
             {r.k === "overview" && pending > 0 && <span className="rail-dot" />}
             <span>{r.l}</span>
           </a>
         ))}
-        <div className="rail-sp" />
-        {getToken() && <button className="rail-b" title="Abmelden" onClick={() => { setToken(""); location.reload(); }}><Icon n="lock" size={18} /><span>Abmelden</span></button>}
       </nav>
 
-      <div className="shell">
+      <div className="content">
         {route.tab === "overview" && (
           <OverviewView devices={devices} playlists={playlists} media={media} nav={nav} refresh={refresh} refreshPlaylists={refreshPlaylists} toast={toast} />
         )}
@@ -142,7 +160,7 @@ export default function App() {
       </div>
 
       <div className="toasts" aria-live="polite">
-        {toasts.map((t) => <div key={t.id} className={"toast" + (t.err ? " err" : "")}>{t.t}</div>)}
+        {toasts.map((t) => <div key={t.id} className={"toast" + (t.err ? " err" : "")}>{t.err ? <Icon n="info" size={16} /> : <Icon n="check" size={16} />}{t.t}</div>)}
       </div>
     </div>
   );
