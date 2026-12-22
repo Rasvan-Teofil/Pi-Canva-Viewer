@@ -16,6 +16,38 @@
   var elRef = document.getElementById("verse-ref");
   var currentDay = "";
 
+  // YouVersion-Tagesbild: nur mit ?bg=1 oder ?bg=votd (vom Hub pro Slide schaltbar)
+  var BG_BASE = "https://votd-background-images-prod.storage.googleapis.com/";
+  var bgParam = new URLSearchParams(location.search).get("bg");
+  var bgEnabled = bgParam === "1" || bgParam === "votd";
+  var bgRetry = null;
+
+  // Tag im Jahr (1..366) aus dem Berliner Kalenderdatum (YYYY-MM-DD)
+  function dayOfYear(isoDate) {
+    var p = isoDate.split("-");
+    var d = Date.UTC(+p[0], +p[1] - 1, +p[2]);
+    return Math.min(366, Math.floor((d - Date.UTC(+p[0], 0, 0)) / 86400000));
+  }
+
+  // Bild vorladen, erst bei Erfolg anwenden; bei Fehler bleibt der schwarze ICF-Hintergrund
+  function loadBackground(isoDate) {
+    if (!bgEnabled) return;
+    clearTimeout(bgRetry);
+    var url = BG_BASE + dayOfYear(isoDate) + ".jpg";
+    var img = new Image();
+    img.onload = function () {
+      if (isoDate !== currentDay) return;
+      document.getElementById("bg-photo").style.setProperty("--bg-image", 'url("' + url + '")');
+      document.documentElement.classList.add("has-bg");
+    };
+    img.onerror = function () {
+      if (isoDate !== currentDay) return;
+      document.documentElement.classList.remove("has-bg");
+      bgRetry = setTimeout(function () { loadBackground(isoDate); }, 30 * 60 * 1000);
+    };
+    img.src = url;
+  }
+
   // Tagesnummer seit 1970 für das Berliner Kalenderdatum -> stabiler Index pro Tag
   function dayIndex(isoDate) {
     var p = isoDate.split("-");
@@ -70,6 +102,7 @@
       currentDay = day;
       elDate.textContent = dateFmt.format(now);
       showVerse(day);
+      loadBackground(day);
     }
   }
 

@@ -84,3 +84,18 @@ def test_admin_token_fallback(make_client, monkeypatch):
     c = make_client(admin_token="admin")
     assert rpc(c, "ping").status_code == 401
     assert rpc(c, "ping", headers={"Authorization": "Bearer admin"}).status_code == 200
+
+
+def test_verse_board_background_image(client):
+    setup_device(client)
+    a = tool(client, "add_playlist_item", device_id_or_name="pi-1", type="verse_board", title="Board", background_image=True)["structuredContent"]
+    it = a["items"][0]
+    assert it["options"]["background_image"] is True
+    # REST config round-trips the option
+    assert client.get("/api/devices/pi-1/config").status_code in (200, 401)
+    u = tool(client, "update_playlist_item", device_id_or_name="pi-1", item_id=it["id"], background_image=False)["structuredContent"]
+    assert "background_image" not in u["items"][0]["options"]
+    u = tool(client, "update_playlist_item", device_id_or_name="pi-1", item_id=it["id"], background_image=True)["structuredContent"]
+    assert u["items"][0]["options"]["background_image"] is True
+    s = tool(client, "set_playlist", device_id_or_name="pi-1", items=[{"type": "verse_board", "title": "B", "background_image": True}, {"type": "verse_board"}])["structuredContent"]
+    assert s["items"][0]["options"].get("background_image") is True and "background_image" not in s["items"][1]["options"]

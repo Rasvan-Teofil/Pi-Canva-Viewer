@@ -51,7 +51,7 @@ export default function ScreenPanel(p: Props) {
   const total = useMemo(() => items.filter((i) => i.enabled).reduce((a, i) => a + itemDur(i), 0), [items]);
 
   const upd = (i: number, patch: Partial<Draft>) => setItems((a) => a.map((x, j) => (j === i ? { ...x, ...patch } : x)));
-  const setOpt = (i: number, k: string, v: number | null) => setItems((a) => a.map((x, j) => { if (j !== i) return x; const o = { ...x.options }; if (v === null) delete o[k]; else o[k] = v; return { ...x, options: o }; }));
+  const setOpt = (i: number, k: string, v: number | boolean | null) => setItems((a) => a.map((x, j) => { if (j !== i) return x; const o = { ...x.options }; if (v === null) delete o[k]; else o[k] = v; return { ...x, options: o }; }));
   const move = (i: number, d: number) => { const j = i + d; if (j < 0 || j >= items.length) return; setItems((a) => { const b = [...a]; [b[i], b[j]] = [b[j], b[i]]; return b; }); setSel(j); };
   const remove = (i: number) => { setItems((a) => a.filter((_, j) => j !== i)); setSel((s) => Math.max(0, Math.min(s, items.length - 2))); };
   const addItem = (d: Omit<Draft, "k">) => { setItems((a) => [...a, { ...d, k: kseq++ }]); setSel(items.length); setInsp("slide"); setAddOpen(false); p.setTab("playlist"); };
@@ -191,6 +191,10 @@ export default function ScreenPanel(p: Props) {
                   <label className="fld">Auto-Reload (Min., 0 = aus)<input type="number" min={0} value={(cur.options.reload_minutes as number) ?? ""} onChange={(e) => setOpt(curIdx, "reload_minutes", num(e.target.value))} /></label>
                 </>
               )}
+              {cur.type === "verse_board" && (
+                <div className="fld inline"><span>YouVersion-Tagesbild als Hintergrund<small className="muted">Foto des Tages hinter Uhr &amp; Vers, sonst Schwarz</small></span>
+                  <Switch on={cur.options.background_image === true} label="YouVersion-Tagesbild als Hintergrund" onChange={(v) => setOpt(curIdx, "background_image", v || null)} /></div>
+              )}
               <div className="fld inline"><span>Aktiv</span><Switch on={cur.enabled} label="Aktiv" onChange={(v) => upd(curIdx, { enabled: v })} /></div>
             </div>
             <div className="insp-foot">
@@ -249,7 +253,7 @@ function SchedulePanel({ sched, setSched }: { sched: Schedule; setSched: (s: Sch
 
 function AddSlideModal({ media, folders, devices, onClose, onAdd, onChange, toast }: { media: Media[]; folders: Folder[]; devices: Device[]; onClose: () => void; onAdd: (d: Omit<Draft, "k">) => void; onChange: () => void; toast: (t: string, err?: boolean) => void }) {
   const [t, setT] = useState<ItemType | null>(null);
-  const [label, setLabel] = useState(""); const [url, setUrl] = useState(""); const [dur, setDur] = useState("30");
+  const [label, setLabel] = useState(""); const [url, setUrl] = useState(""); const [dur, setDur] = useState("30"); const [bgImg, setBgImg] = useState(false);
   const mk = (type: ItemType, extra: Partial<Draft> = {}): Omit<Draft, "k"> => ({ type, label: label || TYPE_META[type].label, media_id: null, media: null, url: null, duration_s: type === "video" ? null : Number(dur) || 30, options: {}, enabled: true, ...extra });
   return (
     <Modal wide xl title="Slide hinzufügen" onClose={onClose}>
@@ -263,7 +267,8 @@ function AddSlideModal({ media, folders, devices, onClose, onAdd, onChange, toas
       {t === null && <p className="muted center pad">Wähle oben, was der Screen zeigen soll.</p>}
       {t === "verse_board" && (
         <div className="add-form"><p className="muted">Zeigt Uhrzeit, Datum und den aktuellen Tagesvers im ICF-Design.</p>
-          <button className="btn primary" onClick={() => onAdd(mk("verse_board", { label: "Board" }))}><Icon n="plus" size={16} />Board hinzufügen</button></div>
+          <div className="fld inline"><span>YouVersion-Tagesbild als Hintergrund</span><Switch on={bgImg} label="YouVersion-Tagesbild als Hintergrund" onChange={setBgImg} /></div>
+          <button className="btn primary" onClick={() => onAdd(mk("verse_board", { label: "Board", options: bgImg ? { background_image: true } : {} }))}><Icon n="plus" size={16} />Board hinzufügen</button></div>
       )}
       {(t === "canva" || t === "web_embed") && (
         <div className="add-form">

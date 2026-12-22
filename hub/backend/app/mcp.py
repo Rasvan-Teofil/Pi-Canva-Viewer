@@ -34,6 +34,7 @@ ITEM_PROPS = {
     "media_id": {"type": "integer", "description": "Pflicht für image / video (aus list_media / upload_media_from_url)"},
     "duration_sec": {"type": "integer", "minimum": 1},
     "zoom": {"type": "number", "minimum": 0.3},
+    "background_image": {"type": "boolean", "description": "Nur verse_board: YouVersion-Tagesbild als Hintergrund (options.background_image)"},
     "enabled": {"type": "boolean"},
 }
 
@@ -112,6 +113,8 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
         opts = {}
         if a.get("zoom") is not None and float(a["zoom"]) != 1.0:
             opts["zoom"] = float(a["zoom"])
+        if t == "verse_board" and a.get("background_image"):
+            opts["background_image"] = True
         return PlaylistItem(type=t, label=a.get("title") or a.get("label") or "",
                             url=a.get("url"), media_id=int(a["media_id"]) if t in ("image", "video") else None,
                             duration_s=int(a.get("duration_sec") or 30), options=opts,
@@ -177,6 +180,13 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
                     if "zoom" in a:
                         opts = dict(it.options or {})
                         opts["zoom"] = float(a["zoom"])
+                        it.options = opts
+                    if "background_image" in a and it.type == "verse_board":
+                        opts = dict(it.options or {})
+                        if a["background_image"]:
+                            opts["background_image"] = True
+                        else:
+                            opts.pop("background_image", None)
                         it.options = opts
                     validate(db, it.type, it.url, it.media_id)
                     if a.get("position") is not None:

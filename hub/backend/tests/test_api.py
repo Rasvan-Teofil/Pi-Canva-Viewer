@@ -198,3 +198,15 @@ def test_admin_token(make_client):
     assert c.get("/api/devices/pi-1/config").status_code == 401
     assert c.get("/api/devices/pi-1/config", headers={"Authorization": f"Bearer {tok}"}).status_code == 200
     assert c.put("/api/devices/pi-1/config", json={"items": []}).status_code == 401
+
+
+def test_config_put_keeps_background_image_option(client):
+    register(client)
+    approve(client)
+    cfg = {"items": [{"type": "verse_board", "label": "Board", "options": {"background_image": True}}]}
+    assert client.put("/api/devices/pi-1/config", json=cfg).status_code == 200
+    items = client.get("/api/devices/pi-1/config").json()["items"]
+    assert items[0]["options"] == {"background_image": True}
+    cfg["items"][0]["options"] = {}
+    client.put("/api/devices/pi-1/config", json=cfg)
+    assert client.get("/api/devices/pi-1/config").json()["items"][0]["options"] == {}
