@@ -568,12 +568,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     d.last_seen = utcnow()
                     db.commit()
 
+    # ---------- MCP (Streamable HTTP, stateless) ----------
+    from .mcp import build_router
+    app.include_router(build_router(settings, SessionLocal, manager, {
+        "device_out": device_out, "config_out": config_out, "push_config": push_config, "media_out": media_out,
+        "sniff_mime": sniff_mime, "image_size": image_size, "allowed_mime": ALLOWED_MIME,
+    }))
+
     # ---------- Static frontend ----------
     static_dir = settings.static_dir
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa(full_path: str):
-        if full_path.startswith(("api/", "ws/")):
+        if full_path.startswith(("api/", "ws/")) or full_path == "mcp":
             raise HTTPException(404, "Not found")
         if static_dir is None:
             return HTMLResponse(

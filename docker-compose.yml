@@ -8,6 +8,7 @@ services:
       TZ: Europe/Berlin
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       PAIRING_SECRET: ${PAIRING_SECRET:-}
+      MCP_TOKEN: ${MCP_TOKEN:-}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-200}
     volumes:
       - ./data/db:/app/data/db
