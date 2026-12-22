@@ -4,6 +4,14 @@ from sqlalchemy.orm import sessionmaker
 from .models import Base
 
 
+def _migrate(engine):
+    """Sichere, idempotente SQLite-Migrationen (laufende DBs bleiben nutzbar)."""
+    with engine.begin() as conn:
+        cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(media_assets)").fetchall()}
+        if "folder" not in cols:
+            conn.exec_driver_sql("ALTER TABLE media_assets ADD COLUMN folder TEXT NOT NULL DEFAULT ''")
+
+
 def make_engine(db_path):
     engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
 
@@ -15,4 +23,5 @@ def make_engine(db_path):
         cur.close()
 
     Base.metadata.create_all(engine)
+    _migrate(engine)
     return engine, sessionmaker(engine, expire_on_commit=False)

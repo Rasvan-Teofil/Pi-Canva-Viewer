@@ -8,11 +8,13 @@ export type Device = {
 export type ItemType = "image" | "video" | "canva" | "web_embed" | "verse_board";
 export type Item = {
   id?: number; type: ItemType; label: string; media_id: number | null; url: string | null;
-  duration_s: number | null; options: Record<string, unknown>; enabled: boolean;
+  duration_s: number | null; options: Record<string, unknown>; enabled: boolean; media?: Media | null;
 };
+export type ItemIn = Omit<Item, "id" | "media">;
+export type Folder = { name: string; count: number; created_at: string | null };
 export type Schedule = { tv_on: string; tv_off: string; days: string; enabled: boolean };
 export type Config = { version: number; items: Item[]; schedule: Schedule | null; nav_hide_s: number; rotation_enabled: boolean };
-export type Media = { id: number; filename: string; mime: string; size_bytes: number; width: number | null; height: number | null; duration_s: number | null; url: string; used_in?: number };
+export type Media = { id: number; filename: string; mime: string; size_bytes: number; width: number | null; height: number | null; duration_s: number | null; url: string; used_in?: number; folder: string; created_at?: string | null };
 
 export class ApiError extends Error { constructor(public status: number, msg: string, public data?: unknown) { super(msg); } }
 const TK = "hub_admin_token";
@@ -50,6 +52,22 @@ export async function blobUrl(path: string): Promise<string> {
   return URL.createObjectURL(await r.blob());
 }
 
+const bcache = new Map<string, Promise<string>>();
+/** Auth-fähiger, gecachter Blob-URL (für Medien, wenn ein Admin-Token gesetzt ist). */
+export function cachedBlobUrl(path: string): Promise<string> {
+  let p = bcache.get(path);
+  if (!p) {
+    const h = new Headers(); const t = getToken();
+    if (t) h.set("Authorization", "Bearer " + t);
+    p = fetch(path, { headers: h }).then((r) => { if (!r.ok) throw new ApiError(r.status, "HTTP " + r.status); return r.blob(); }).then((b) => URL.createObjectURL(b));
+    p.catch(() => bcache.delete(path));
+    bcache.set(path, p);
+  }
+  return p;
+}
+/** Ohne Token direkt die URL (Streaming/Range), sonst Blob mit Authorization-Header. */
+export const mediaSrc = (path: string): Promise<string> => (getToken() ? cachedBlobUrl(path) : Promise.resolve(path));
+
 export const api = {
   devices: () => req<Device[]>("/api/devices"),
   device: (id: string) => req<Device>("/api/devices/" + id),
@@ -57,14 +75,21 @@ export const api = {
     req<Device>("/api/devices/" + id, { method: "PATCH", body: JSON.stringify(body) }),
   remove: (id: string) => req("/api/devices/" + id, { method: "DELETE" }),
   config: (id: string) => req<Config>("/api/devices/" + id + "/config"),
-  saveConfig: (id: string, c: { items: Item[]; schedule: Schedule; nav_hide_s: number; rotation_enabled: boolean }) =>
+  saveConfig: (id: string, c: { items: ItemIn[]; schedule: Schedule | null; nav_hide_s: number; rotation_enabled: boolean }) =>
     req<Config & { pushed: boolean }>("/api/devices/" + id + "/config", { method: "PUT", body: JSON.stringify(c) }),
   command: (id: string, action: string, args: Record<string, unknown> = {}) =>
     req<{ id: string; state: string }>("/api/devices/" + id + "/command", { method: "POST", body: JSON.stringify({ action, args }) }),
   media: () => req<Media[]>("/api/media"),
-  upload: (f: File) => { const fd = new FormData(); fd.append("file", f); return req<Media>("/api/media", { method: "POST", body: fd }); },
+  health: () => req<{ status: string; version: string; devices: number; online: number }>("/api/health"),
+  upload: (f: File, folder = "") => { const fd = new FormData(); fd.append("file", f); fd.append("folder", folder); return req<Media & { deduplicated?: boolean }>("/api/media", { method: "POST", body: fd }); },
+  patchMedia: (id: number, body: { filename?: string; folder?: string }) => req<Media>("/api/media/" + id, { method: "PATCH", body: JSON.stringify(body) }),
+  folders: () => req<Folder[]>("/api/media/folders"),
+  addFolder: (name: string) => req<Folder>("/api/media/folders", { method: "POST", body: JSON.stringify({ name }) }),
+  delFolder: (name: string) => req("/api/media/folders/" + encodeURIComponent(name), { method: "DELETE" }),
   delMedia: (id: number) => req("/api/media/" + id, { method: "DELETE" }),
 };
 
 export const fmtSize = (b: number) => (b > 1e6 ? (b / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1e3)) + " KB");
 export const fmtTime = (s: string | null) => (s ? new Date(s).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" }) : "–");
+
+export const fmtDur = (s: number) => { const m = Math.floor(s / 60), r = Math.round(s % 60); return m ? m + ":" + String(r).padStart(2, "0") + " min" : r + " s"; };

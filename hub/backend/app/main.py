@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from . import __version__
 from .config import Settings, load_settings
 from .db import make_engine
-from .models import Device, MediaAsset, PlaylistItem, Schedule, utcnow
+from .models import Device, MediaAsset, MediaFolder, PlaylistItem, Schedule, utcnow
 from .ws import ConnectionManager
 
 ITEM_TYPES = ("image", "video", "canva", "web_embed", "verse_board")
@@ -134,6 +134,31 @@ class ConfigIn(BaseModel):
     rotation_enabled: bool | None = None
 
 
+class FolderIn(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        return clean_folder(v, allow_empty=False)
+
+
+class MediaPatch(BaseModel):
+    filename: str | None = None
+    folder: str | None = None
+
+
+def clean_folder(v: str, allow_empty: bool = True) -> str:
+    v = re.sub(r"\s+", " ", (v or "").strip())
+    if not v:
+        if allow_empty:
+            return ""
+        raise ValueError("Ordnername fehlt")
+    if len(v) > 60 or "/" in v or "\\" in v or any(ord(c) < 32 for c in v):
+        raise ValueError("Ordnername ungültig (max. 60 Zeichen, kein / oder \\)")
+    return v
+
+
 class CommandIn(BaseModel):
     action: Literal["tv_on", "tv_off", "goto", "switch_view", "reload", "reboot", "screenshot"]
     args: dict[str, Any] = Field(default_factory=dict)
@@ -191,7 +216,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "id": m.id, "filename": m.filename, "mime": m.mime, "size_bytes": m.size_bytes,
             "sha256": m.sha256, "width": m.width, "height": m.height, "duration_s": m.duration_s,
             "created_at": m.created_at.isoformat() if m.created_at else None,
-            "url": f"/api/media/{m.id}/file",
+            "url": f"/api/media/{m.id}/file", "folder": m.folder or "",
         }
         if db is not None:
             out["used_in"] = db.scalar(select(func.count()).select_from(PlaylistItem).where(PlaylistItem.media_id == m.id))
@@ -427,12 +452,73 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return FileResponse(d.screenshot_path, media_type="image/png", headers={"Cache-Control": "no-store"})
 
     # ---------- Media ----------
+    def ensure_folder(db: Session, name: str) -> None:
+        if name and db.scalar(select(MediaFolder).where(MediaFolder.name == name)) is None:
+            db.add(MediaFolder(name=name))
+
+    @app.get("/api/media/folders", dependencies=[Depends(require_admin)])
+    def list_folders(db: Session = Depends(get_db)):
+        counts = dict(db.execute(select(MediaAsset.folder, func.count()).group_by(MediaAsset.folder)).all())
+        names = {f.name: f for f in db.scalars(select(MediaFolder).order_by(MediaFolder.name))}
+        for n in counts:
+            if n and n not in names:
+                names[n] = None  # Ordner nur über Medien bekannt
+        return [{"name": n, "count": counts.get(n, 0),
+                 "created_at": names[n].created_at.isoformat() if names[n] else None}
+                for n in sorted(names, key=str.casefold)]
+
+    @app.post("/api/media/folders", dependencies=[Depends(require_admin)], status_code=201)
+    def create_folder(body: FolderIn, db: Session = Depends(get_db)):
+        existing = db.scalar(select(MediaFolder).where(MediaFolder.name == body.name))
+        if existing is not None:
+            return JSONResponse(status_code=200, content={"name": existing.name, "count": db.scalar(select(func.count()).select_from(MediaAsset).where(MediaAsset.folder == existing.name)), "created_at": existing.created_at.isoformat()})
+        f = MediaFolder(name=body.name)
+        db.add(f)
+        db.commit()
+        return {"name": f.name, "count": 0, "created_at": f.created_at.isoformat()}
+
+    @app.delete("/api/media/folders/{name}", dependencies=[Depends(require_admin)], status_code=204)
+    def delete_folder(name: str, db: Session = Depends(get_db)):
+        f = db.scalar(select(MediaFolder).where(MediaFolder.name == name))
+        moved = db.scalars(select(MediaAsset).where(MediaAsset.folder == name)).all()
+        if f is None and not moved:
+            raise HTTPException(404, "Ordner nicht gefunden")
+        for m in moved:
+            m.folder = ""
+        if f is not None:
+            db.delete(f)
+        db.commit()
+        return Response(status_code=204)
+
+    @app.patch("/api/media/{media_id}", dependencies=[Depends(require_admin)])
+    def patch_media(media_id: int, body: MediaPatch, db: Session = Depends(get_db)):
+        m = db.get(MediaAsset, media_id)
+        if m is None:
+            raise HTTPException(404, "Medium nicht gefunden")
+        if body.filename is not None:
+            name = Path(body.filename.strip()).name
+            if not name or len(name) > 200:
+                raise HTTPException(422, "Dateiname ungültig")
+            m.filename = name
+        if body.folder is not None:
+            try:
+                m.folder = clean_folder(body.folder)
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+            ensure_folder(db, m.folder)
+        db.commit()
+        return media_out(m, db)
+
     @app.get("/api/media", dependencies=[Depends(require_admin)])
     def list_media(db: Session = Depends(get_db)):
         return [media_out(m, db) for m in db.scalars(select(MediaAsset).order_by(MediaAsset.created_at.desc()))]
 
     @app.post("/api/media", dependencies=[Depends(require_admin)], status_code=201)
-    async def upload_media(file: UploadFile = File(...), db: Session = Depends(get_db)):
+    async def upload_media(file: UploadFile = File(...), folder: str = Form(default=""), db: Session = Depends(get_db)):
+        try:
+            folder = clean_folder(folder)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
         limit = settings.max_upload_mb * 1024 * 1024
         h = hashlib.sha256()
         size = 0
@@ -460,8 +546,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             os.replace(tmp, target)
             w, hgt = image_size(target, mime) if mime.startswith("image/") else (None, None)
             name = Path(file.filename or f"upload{ALLOWED_MIME[mime]}").name
-            m = MediaAsset(filename=name, mime=mime, size_bytes=size, sha256=digest, width=w, height=hgt)
+            m = MediaAsset(filename=name, mime=mime, size_bytes=size, sha256=digest, width=w, height=hgt, folder=folder)
             db.add(m)
+            ensure_folder(db, folder)
             db.commit()
             return {**media_out(m, db), "deduplicated": False}
         finally:
