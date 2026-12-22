@@ -3,6 +3,8 @@ import asyncio
 import json
 import logging
 import re
+import time
+import urllib.request
 from html import unescape
 
 import aiohttp
@@ -27,6 +29,7 @@ def make_app(agent) -> web.Application:
     r.add_get("/events", events)
     r.add_get("/cache/{sha:[0-9a-f]{64}}", cache_file)
     r.add_get("/fonts/{name}", font)
+    r.add_get("/api/canva-info", canva_info)
     app["agent"] = agent
     return app
 
@@ -125,3 +128,48 @@ async def verse(req: web.Request) -> web.Response:
         except Exception:
             data = FALLBACK_VERSE
     return web.json_response(data)
+
+
+# ---- Canva (port from legacy/v1 board-server.py) ----
+CANVA_TTL = 1800
+_canva_cache: dict = {}
+
+
+def canva_embed_url(url: str) -> str:
+    """Canva link (edit/view/watch/embed) -> https://www.canva.com/design/<id>/<token>/view?embed"""
+    url = (url or "").strip()
+    m = re.search(r"canva\.com/design/([^/?#]+)(?:/([^/?#]+))?", url)
+    if not m:
+        return url
+    parts = ["https://www.canva.com/design", m.group(1)]
+    if m.group(2) and m.group(2) not in ("view", "edit", "watch"):
+        parts.append(m.group(2))
+    return "/".join(parts) + "/view?embed"
+
+
+def canva_parse_pages(html: str) -> int:
+    ids = re.findall(r'"A\?":"i","a":"(P[A-Za-z0-9_-]{15})"', html)
+    return len(dict.fromkeys(ids))
+
+
+def canva_pages(url: str) -> int:
+    now = time.time()
+    hit = _canva_cache.get(url)
+    if hit and now - hit[0] < CANVA_TTL:
+        return hit[1]
+    pages = 0
+    try:
+        rq = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux aarch64) Chrome/130"})
+        with urllib.request.urlopen(rq, timeout=10) as resp:
+            pages = canva_parse_pages(resp.read().decode("utf-8", "replace"))
+    except Exception as e:
+        log.info("canva pages unreadable: %s", e)
+    pages = max(pages, 1)
+    _canva_cache[url] = (now if pages > 1 else now - CANVA_TTL + 120, pages)
+    return pages
+
+
+async def canva_info(req: web.Request) -> web.Response:
+    embed = canva_embed_url(req.query.get("url", ""))
+    pages = await asyncio.to_thread(canva_pages, embed) if "canva.com" in embed else 1
+    return web.json_response({"embed_url": embed, "pages": pages}, headers={"Cache-Control": "no-store"})

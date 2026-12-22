@@ -22,3 +22,7 @@ body.cursor{cursor:default}
 .verse small{letter-spacing:.3em;text-transform:uppercase;font-size:1.3vw;opacity:.7;margin-bottom:3vw}
 .verse p{font-size:3.4vw;line-height:1.35;font-weight:600;max-width:80vw}
 .verse b{margin-top:3vw;font-size:1.8vw;color:#ffb703;font-weight:600}
+
+/* Canva: iframe oben/unten um --canva-crop größer, Steuerleiste außerhalb (v1 .view-canva) */
+.slide.view-canva{--canva-crop:10vh}
+.slide.view-canva iframe{left:0;top:calc(-1 * var(--canva-crop));width:100%;height:calc(100vh + 2 * var(--canva-crop));transform:none}

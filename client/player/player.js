@@ -21,6 +21,28 @@
     return new Promise((res) => { f.onload = res; setTimeout(res, 6000); });
   }
 
+  // Canva-Diashow (v1-Port): Seitenwechsel per Hash #1..#N, Loop solange der Slide aktiv ist
+  function canva(it, wrap, o) {
+    wrap.classList.add("view-canva");
+    const f = document.createElement("iframe");
+    f.allow = "autoplay; fullscreen"; f.referrerPolicy = "no-referrer-when-downgrade";
+    wrap.appendChild(f);
+    const slideMs = Math.max(3, Number(opt(it, "slide_seconds", 10)) || 10) * 1000;
+    const reloadMs = Math.max(5, Number(opt(it, "reload_minutes", 30)) || 30) * 6e4;
+    let url = it.url, pages = Number(opt(it, "pages", 0)) || 0, page = 1, loadedAt = 0;
+    const load = () => { page = 1; loadedAt = Date.now(); f.src = "about:blank"; setTimeout(() => { f.src = url + "#1"; }, 200); };
+    const info = fetch("/api/canva-info?url=" + encodeURIComponent(it.url)).then((r) => r.json())
+      .then((j) => { if (j.embed_url) url = j.embed_url; if (!pages && j.pages > 0) pages = j.pages; }).catch(() => {});
+    o.ready = info.then(() => { load(); return new Promise((r) => { f.onload = r; setTimeout(r, 6000); }); });
+    o.start = () => {
+      o.timers.push(setInterval(() => {
+        if (Date.now() - loadedAt > reloadMs) return load();
+        page = page >= Math.max(pages, 1) ? 1 : page + 1;
+        f.src = url + "#" + page;
+      }, slideMs));
+    };
+  }
+
   async function verse(wrap) {
     wrap.classList.add("verse");
     wrap.innerHTML = "<small>Tagesvers</small><p>…</p><b></b>";
@@ -60,11 +82,13 @@
       f.style.cssText = "width:100%;height:100%;border:0;background:#000";
       wrap.appendChild(f);
       o.ready = new Promise((r) => { f.onload = r; setTimeout(r, 4000); });
+    } else if (it.type === "canva" && it.url) {
+      canva(it, wrap, o);
     } else if (it.url) {
       o.ready = embed(it, wrap);
     } else o.ready = Promise.resolve();
     const rm = Number(opt(it, "reload_minutes", opt(it, "reload_min", 0)));
-    if (rm > 0 && it.url) o.timers.push(setInterval(() => { const f = wrap.querySelector("iframe"); if (f) f.src = it.url; }, rm * 6e4));
+    if (rm > 0 && it.url && it.type !== "canva") o.timers.push(setInterval(() => { const f = wrap.querySelector("iframe"); if (f) f.src = it.url; }, rm * 6e4));
     stage.appendChild(wrap);
     return o;
   }
@@ -83,6 +107,7 @@
     o.el.classList.add("cur", "fade");
     cur = o; idx = i;
     if (o.video) o.video.play().catch(() => {});
+    if (o.start && !o.started) { o.started = true; o.start(); }
     if (o.el._refresh) o.el._refresh();
     if (old) setTimeout(() => drop(old), 700);
     fetch("/api/view", { method: "POST", body: JSON.stringify({ index: i }) }).catch(() => {});
