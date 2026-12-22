@@ -113,6 +113,8 @@ async def test_local_server_state_and_events(agent, paths, monkeypatch):
         r = await s.get(base + st["items"][0]["src"])
         assert r.content_type == "image/png" and await r.read() == PNG
         assert "<script" in await (await s.get(f"{base}/")).text()
+        pj = await s.get(f"{base}/player/player.js")
+        assert pj.status == 200 and pj.headers["Cache-Control"] == "no-store"
         async with s.get(f"{base}/events") as ev:
             await asyncio.sleep(0.1)
             agent.emit(type="goto", index=1)

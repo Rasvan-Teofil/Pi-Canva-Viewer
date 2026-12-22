@@ -17,8 +17,17 @@ FALLBACK_VERSE = {"text": "Denn Gott hat die Welt so sehr geliebt, dass er seine
                   "ref": "Johannes 3,16", "source": "fallback"}
 
 
+@web.middleware
+async def no_store_player(req: web.Request, handler):
+    """Player/board files change with every deploy: never serve them from Chromium's HTTP cache."""
+    resp = await handler(req)
+    if req.path.startswith("/player/"):
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 def make_app(agent) -> web.Application:
-    app = web.Application()
+    app = web.Application(middlewares=[no_store_player])
     r = app.router
     r.add_get("/", index)
     r.add_static("/player", agent.paths.player_dir, follow_symlinks=False)

@@ -78,7 +78,7 @@
       o.video = v; wrap.appendChild(v);
     } else if (it.type === "verse_board") {
       const f = document.createElement("iframe");
-      f.src = "/player/board/index.html" + (opt(it, "background_image", false) === true ? "?bg=1" : "");
+      f.src = "/player/board/index.html?v=2" + (opt(it, "background_image", false) === true ? "&bg=1" : "");
       f.style.cssText = "width:100%;height:100%;border:0;background:#000";
       wrap.appendChild(f);
       o.ready = new Promise((r) => { f.onload = r; setTimeout(r, 4000); });

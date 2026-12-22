@@ -29,7 +29,7 @@ def test_board_css_keeps_black_default_and_scrim():
 
 
 def test_player_passes_bg_flag_only_when_enabled():
-    assert '"/player/board/index.html" + (opt(it, "background_image", false) === true ? "?bg=1" : "")' in PLAYER_JS
+    assert '"/player/board/index.html?v=2" + (opt(it, "background_image", false) === true ? "&bg=1" : "")' in PLAYER_JS
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
