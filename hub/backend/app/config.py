@@ -10,6 +10,7 @@ class Settings:
     pairing_secret: str
     max_upload_mb: int
     static_dir: Path | None
+    tz: str = "Europe/Berlin"
 
     @property
     def db_path(self) -> Path:
@@ -36,6 +37,7 @@ def load_settings() -> Settings:
         pairing_secret=os.getenv("PAIRING_SECRET", ""),
         max_upload_mb=int(os.getenv("MAX_UPLOAD_MB", "200")),
         static_dir=static_dir,
+        tz=os.getenv("TZ", "Europe/Berlin") or "Europe/Berlin",
     )
     for d in (s.db_path.parent, s.media_dir, s.screenshot_dir):
         d.mkdir(parents=True, exist_ok=True)

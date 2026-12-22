@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, fmtDur, fmtTime, type Device, type Folder, type Item, type ItemIn, type ItemType, type Media, type Schedule } from "./api";
+import { api, fmtDur, fmtTime, type ContentSchedule, type Device, type Folder, type Item, type ItemIn, type ItemType, type Media, type Playlist, type Schedule } from "./api";
+import { RoomContentSchedules } from "./ContentSchedulesPanel";
 import { Icon } from "./icons";
 import MediaExplorer from "./MediaExplorer";
 import { Confirm, DAYS, daysLabel, fmtDays, Modal, parseDays, SlideThumb, Switch, TYPE_META, useScreenshot } from "./ui";
@@ -16,13 +17,15 @@ const stem = (n: string) => n.replace(/\.[^.]+$/, "");
 
 type Props = {
   dev: Device; media: Media[]; folders: Folder[]; devices: Device[];
-  tab: "playlist" | "schedule"; setTab: (t: "playlist" | "schedule") => void;
-  refresh: () => void; refreshMedia: () => void; toast: (t: string, err?: boolean) => void; onDeleted: () => void;
+  playlists: Playlist[]; contentSchedules: ContentSchedule[];
+  tab: "playlist" | "content_schedule" | "schedule"; setTab: (t: "playlist" | "content_schedule" | "schedule") => void;
+  refresh: () => void; refreshPlaylists: () => void; refreshSchedules: () => void; refreshMedia: () => void;
+  toast: (t: string, err?: boolean) => void; onDeleted: () => void;
   onAddToScreen: (m: Media, deviceId: string) => Promise<void>;
 };
 
 export default function ScreenPanel(p: Props) {
-  const { dev, media, toast, refresh } = p;
+  const { dev, media, playlists, toast, refresh, refreshPlaylists, refreshSchedules } = p;
   const [items, setItems] = useState<Draft[]>([]);
   const [sched, setSched] = useState<Schedule>(defSched);
   const [base, setBase] = useState("");
@@ -35,20 +38,27 @@ export default function ScreenPanel(p: Props) {
   const [pickFor, setPickFor] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
+  const loadConfig = useCallback(() => {
     let alive = true; setLoaded(false);
-    api.config(dev.id).then((c) => {
+    const loadDefault = dev.default_playlist_id
+      ? Promise.all([api.playlist(dev.default_playlist_id), api.config(dev.id)]).then(([pl, c]) => ({ items: pl.items, schedule: c.schedule }))
+      : api.config(dev.id).then((c) => ({ items: c.items, schedule: c.schedule }));
+    loadDefault.then(({ items: rawItems, schedule }) => {
       if (!alive) return;
-      const it = c.items.map(toDraft); const s = c.schedule || defSched;
+      const it = rawItems.map(toDraft); const s = schedule || defSched;
       setItems(it); setSched(s); setBase(serial(it, s)); setSel(0); setLoaded(true);
     }).catch((e) => toast(e.message, true));
     return () => { alive = false; };
-  }, [dev.id]);
+  }, [dev.id, dev.default_playlist_id, toast]);
+
+  useEffect(() => loadConfig(), [loadConfig]);
 
   const dirty = loaded && serial(items, sched) !== base;
   const cur = items[Math.min(sel, items.length - 1)] as Draft | undefined;
   const curIdx = cur ? Math.min(sel, items.length - 1) : -1;
   const total = useMemo(() => items.filter((i) => i.enabled).reduce((a, i) => a + itemDur(i), 0), [items]);
+  const defaultPl = useMemo(() => playlists.find((pl) => pl.id === dev.default_playlist_id) || null, [playlists, dev.default_playlist_id]);
+  const sharedCount = defaultPl?.assigned_devices.length ?? 0;
 
   const upd = (i: number, patch: Partial<Draft>) => setItems((a) => a.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   const setOpt = (i: number, k: string, v: number | boolean | null) => setItems((a) => a.map((x, j) => { if (j !== i) return x; const o = { ...x.options }; if (v === null) delete o[k]; else o[k] = v; return { ...x, options: o }; }));
@@ -60,19 +70,33 @@ export default function ScreenPanel(p: Props) {
     setSaving(true);
     try {
       const r = await api.saveConfig(dev.id, { items: items.map(strip), schedule: sched, nav_hide_s: dev.nav_hide_s, rotation_enabled: dev.rotation_enabled });
-      const it = r.items.map(toDraft); const s = r.schedule || sched;
+      const latestItems = dev.default_playlist_id ? (await api.playlist(dev.default_playlist_id)).items : r.items;
+      const it = latestItems.map(toDraft); const s = r.schedule || sched;
       setItems(it); setSched(s); setBase(serial(it, s));
-      toast(r.pushed ? "Gespeichert – live auf dem Screen" : "Gespeichert – wird beim nächsten Verbinden übernommen");
-      refresh();
-    } catch (e) { toast((e as Error).message, true); } finally { setSaving(false); }
-  }, [dev, items, sched, toast, refresh]);
+      toast(r.pushed ? "Gespeichert & an Screen gesendet" : "Gespeichert (Screen offline – holt sich Update beim Start)");
+      refresh(); refreshPlaylists();
+    } catch (e) { toast((e as Error).message, true); }
+    finally { setSaving(false); }
+  }, [dev.id, dev.default_playlist_id, dev.nav_hide_s, dev.rotation_enabled, items, sched, refresh, refreshPlaylists, toast]);
 
-  const cmd = async (action: string, args: Record<string, unknown> = {}, ok?: string) => {
-    try { await api.command(dev.id, action, args); toast(ok || "Befehl gesendet"); if (action === "screenshot") setTimeout(() => setShotV((v) => v + 1), 3500); }
-    catch (e) { toast((e as Error).message, true); }
+  const switchDefaultPlaylist = async (val: string) => {
+    try {
+      const pid = val ? Number(val) : null;
+      await api.patch(dev.id, { default_playlist_id: pid });
+      toast("Standard-Playlist aktualisiert");
+      refresh(); refreshPlaylists();
+    } catch (e) { toast((e as Error).message, true); }
   };
 
-  if (dev.status === "pending" || dev.status === "disabled") {
+  const cmd = async (action: string, args: Record<string, unknown>, ok: string) => {
+    try {
+      await api.command(dev.id, action, args);
+      toast(ok);
+      if (action === "screenshot") setTimeout(() => setShotV((v) => v + 1), 2500);
+    } catch (e) { toast((e as Error).message, true); }
+  };
+
+  if (dev.status !== "approved") {
     const pending = dev.status === "pending";
     return (
       <main className="sc-main span2">
@@ -97,6 +121,7 @@ export default function ScreenPanel(p: Props) {
             <h1>{dev.name || "Screen"}</h1>
             {dev.room && dev.room !== dev.name && <span className="pill room">{dev.room}</span>}
             <span className={"badge " + (dev.online ? "ok" : "off")}><i />{dev.online ? "Online" : "Offline"}</span>
+            {dev.active_schedule_label && <span className="pill sched"><Icon n="clock" size={11} />Zeitplan aktiv: {dev.active_schedule_label}</span>}
           </div>
           <div className="sc-actions">
             <button className="ibtn" title="TV einschalten" aria-label="TV einschalten" disabled={off} onClick={() => cmd("tv_on", {}, "TV wird eingeschaltet")}><Icon n="tvon" /></button>
@@ -112,15 +137,26 @@ export default function ScreenPanel(p: Props) {
         <div className="subbar">
           <div className="seg">
             <button className={p.tab === "playlist" ? "on" : ""} onClick={() => p.setTab("playlist")}>Playlist</button>
-            <button className={p.tab === "schedule" ? "on" : ""} onClick={() => p.setTab("schedule")}>Zeitplan</button>
+            <button className={p.tab === "content_schedule" ? "on" : ""} onClick={() => p.setTab("content_schedule")}>
+              Content-Zeitpläne{dev.content_schedule_count > 0 ? " (" + dev.content_schedule_count + ")" : ""}
+            </button>
+            <button className={p.tab === "schedule" ? "on" : ""} onClick={() => p.setTab("schedule")}>TV Ein/Aus</button>
           </div>
-          <span className="chip"><Icon n="clock" size={15} />Loop {total ? fmtDur(total) : "–"}</span>
-          <span className="chip">{items.filter((i) => i.enabled).length}/{items.length} aktiv</span>
-          {sched.enabled && <span className="chip"><Icon n="tvon" size={15} />{daysLabel(sched.days)} · {sched.tv_on}–{sched.tv_off}</span>}
-          {dirty && <span className="chip warn">Ungespeicherte Änderungen</span>}
+          <select className="pl-sel" aria-label="Standard-Playlist" value={dev.default_playlist_id ?? ""} onChange={(e) => switchDefaultPlaylist(e.target.value)}>
+            <option value="">Standard-Playlist wählen…</option>
+            {playlists.map((pl) => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
+          </select>
+          {sharedCount > 1 && <span className="chip"><Icon n="layers" size={13} />Geteilt auf {sharedCount} Screens</span>}
+          <span className="chip"><Icon n="clock" size={14} />Loop {total ? fmtDur(total) : "–"}</span>
+          {dirty && <span className="chip warn">Ungespeichert</span>}
         </div>
 
-        {p.tab === "schedule" ? (
+        {p.tab === "content_schedule" ? (
+          <RoomContentSchedules
+            dev={dev} devices={p.devices} playlists={playlists} schedules={p.contentSchedules}
+            onChanged={() => { refreshSchedules(); refresh(); }} toast={toast}
+          />
+        ) : p.tab === "schedule" ? (
           <SchedulePanel sched={sched} setSched={setSched} />
         ) : !loaded ? <div className="muted pad">Lade …</div> : items.length === 0 ? (
           <div className="empty-drop big" onClick={() => setAddOpen(true)}>
@@ -251,7 +287,7 @@ function SchedulePanel({ sched, setSched }: { sched: Schedule; setSched: (s: Sch
   );
 }
 
-function AddSlideModal({ media, folders, devices, onClose, onAdd, onChange, toast }: { media: Media[]; folders: Folder[]; devices: Device[]; onClose: () => void; onAdd: (d: Omit<Draft, "k">) => void; onChange: () => void; toast: (t: string, err?: boolean) => void }) {
+export function AddSlideModal({ media, folders, devices, onClose, onAdd, onChange, toast }: { media: Media[]; folders: Folder[]; devices: Device[]; onClose: () => void; onAdd: (d: Omit<Draft, "k">) => void; onChange: () => void; toast: (t: string, err?: boolean) => void }) {
   const [t, setT] = useState<ItemType | null>(null);
   const [label, setLabel] = useState(""); const [url, setUrl] = useState(""); const [dur, setDur] = useState("30"); const [bgImg, setBgImg] = useState(false);
   const mk = (type: ItemType, extra: Partial<Draft> = {}): Omit<Draft, "k"> => ({ type, label: label || TYPE_META[type].label, media_id: null, media: null, url: null, duration_s: type === "video" ? null : Number(dur) || 30, options: {}, enabled: true, ...extra });
@@ -290,7 +326,7 @@ function AddSlideModal({ media, folders, devices, onClose, onAdd, onChange, toas
   );
 }
 
-function ScreenSettings({ dev, onClose, refresh, toast, onDeleted }: { dev: Device; onClose: () => void; refresh: () => void; toast: (t: string, err?: boolean) => void; onDeleted: () => void }) {
+export function ScreenSettings({ dev, onClose, refresh, toast, onDeleted }: { dev: Device; onClose: () => void; refresh: () => void; toast: (t: string, err?: boolean) => void; onDeleted: () => void }) {
   const [name, setName] = useState(dev.name || ""); const [room, setRoom] = useState(dev.room || "");
   const [rot, setRot] = useState(dev.rotation_enabled); const [nav, setNav] = useState(dev.nav_hide_s);
   const [del, setDel] = useState(false);

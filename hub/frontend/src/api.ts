@@ -3,7 +3,12 @@ export type Device = {
   approved: boolean; online: boolean; ip: string | null; last_seen: string | null;
   current_item_id: number | null; current_view: string | null; tv: string | null;
   config_version: number; agent_version: string | null; nav_hide_s: number; rotation_enabled: boolean;
-  has_screenshot: boolean; playlist_count: number; created_at: string | null;
+  has_screenshot: boolean; playlist_count: number; effective_item_count: number;
+  default_playlist_id: number | null; default_playlist_name: string | null;
+  active_playlist_id: number | null; active_playlist_name: string | null;
+  active_schedule_id: number | null; active_schedule_label: string | null;
+  content_schedule_count: number; preview_item: Item | null;
+  created_at: string | null;
 };
 export type ItemType = "image" | "video" | "canva" | "web_embed" | "verse_board";
 export type Item = {
@@ -15,6 +20,27 @@ export type Folder = { name: string; count: number; created_at: string | null };
 export type Schedule = { tv_on: string; tv_off: string; days: string; enabled: boolean };
 export type Config = { version: number; items: Item[]; schedule: Schedule | null; nav_hide_s: number; rotation_enabled: boolean };
 export type Media = { id: number; filename: string; mime: string; size_bytes: number; width: number | null; height: number | null; duration_s: number | null; url: string; used_in?: number; folder: string; created_at?: string | null; status?: "ready" | "processing" | "error"; error_message?: string | null; has_thumb?: boolean; thumb_url?: string | null };
+
+export type Playlist = {
+  id: number; name: string; description: string;
+  item_count: number; enabled_count: number;
+  preview_item: Item | null;
+  assigned_devices: { id: string; name: string; online: boolean }[];
+  scheduled_devices: { id: string; name: string }[];
+  created_at: string | null; updated_at: string | null;
+};
+export type PlaylistDetail = Playlist & { items: Item[]; pushed_devices?: string[] };
+
+export type ContentSchedule = {
+  id: number; device_id: string; device_name: string;
+  playlist_id: number; playlist_name: string;
+  label: string; days: string; start_time: string; end_time: string;
+  priority: number; enabled: boolean; is_active: boolean;
+};
+export type ContentScheduleIn = {
+  playlist_id: number; label: string; days: string;
+  start_time: string; end_time: string; priority?: number; enabled?: boolean;
+};
 
 export class ApiError extends Error { constructor(public status: number, msg: string, public data?: unknown) { super(msg); } }
 const TK = "hub_admin_token";
@@ -71,7 +97,7 @@ export const mediaSrc = (path: string): Promise<string> => (getToken() ? cachedB
 export const api = {
   devices: () => req<Device[]>("/api/devices"),
   device: (id: string) => req<Device>("/api/devices/" + id),
-  patch: (id: string, body: Partial<Pick<Device, "name" | "room" | "status" | "approved" | "nav_hide_s" | "rotation_enabled">>) =>
+  patch: (id: string, body: Partial<Pick<Device, "name" | "room" | "status" | "approved" | "nav_hide_s" | "rotation_enabled" | "default_playlist_id">>) =>
     req<Device>("/api/devices/" + id, { method: "PATCH", body: JSON.stringify(body) }),
   remove: (id: string) => req("/api/devices/" + id, { method: "DELETE" }),
   config: (id: string) => req<Config>("/api/devices/" + id + "/config"),
@@ -79,6 +105,29 @@ export const api = {
     req<Config & { pushed: boolean }>("/api/devices/" + id + "/config", { method: "PUT", body: JSON.stringify(c) }),
   command: (id: string, action: string, args: Record<string, unknown> = {}) =>
     req<{ id: string; state: string }>("/api/devices/" + id + "/command", { method: "POST", body: JSON.stringify({ action, args }) }),
+  // Playlists
+  playlists: () => req<Playlist[]>("/api/playlists"),
+  playlist: (id: number) => req<PlaylistDetail>("/api/playlists/" + id),
+  createPlaylist: (body: { name: string; description?: string; items?: ItemIn[] }) =>
+    req<PlaylistDetail>("/api/playlists", { method: "POST", body: JSON.stringify(body) }),
+  updatePlaylist: (id: number, body: { name: string; description?: string; items?: ItemIn[] }) =>
+    req<PlaylistDetail>("/api/playlists/" + id, { method: "PUT", body: JSON.stringify(body) }),
+  duplicatePlaylist: (id: number) =>
+    req<PlaylistDetail>("/api/playlists/" + id + "/duplicate", { method: "POST" }),
+  deletePlaylist: (id: number) =>
+    req("/api/playlists/" + id, { method: "DELETE" }),
+  assignPlaylist: (id: number, device_ids: string[]) =>
+    req<PlaylistDetail>("/api/playlists/" + id + "/assign", { method: "POST", body: JSON.stringify({ device_ids }) }),
+  // Content-Zeitpläne
+  contentSchedules: () => req<ContentSchedule[]>("/api/content-schedules"),
+  deviceContentSchedules: (deviceId: string) => req<ContentSchedule[]>("/api/devices/" + deviceId + "/content-schedules"),
+  createContentSchedule: (deviceId: string, body: ContentScheduleIn) =>
+    req<ContentSchedule>("/api/devices/" + deviceId + "/content-schedules", { method: "POST", body: JSON.stringify(body) }),
+  patchContentSchedule: (id: number, body: Partial<ContentScheduleIn>) =>
+    req<ContentSchedule>("/api/content-schedules/" + id, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteContentSchedule: (id: number) =>
+    req("/api/content-schedules/" + id, { method: "DELETE" }),
+  // Media
   media: () => req<Media[]>("/api/media"),
   health: () => req<{ status: string; version: string; devices: number; online: number }>("/api/health"),
   upload: (f: File, folder = "") => { const fd = new FormData(); fd.append("file", f); fd.append("folder", folder); return req<Media & { deduplicated?: boolean }>("/api/media", { method: "POST", body: fd }); },

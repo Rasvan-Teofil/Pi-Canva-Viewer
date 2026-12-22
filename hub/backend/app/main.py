@@ -1,4 +1,4 @@
-"""ICF Space Screen Hub v2 – FastAPI backend (Phase 1)."""
+"""ICF Space Screen Hub v2 – FastAPI backend."""
 import asyncio
 import hashlib
 import json
@@ -8,7 +8,7 @@ import secrets
 import tempfile
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -20,8 +20,19 @@ from sqlalchemy.orm import Session
 
 from . import __version__
 from .config import Settings, load_settings
-from .db import make_engine
-from .models import Device, MediaAsset, MediaFolder, PlaylistItem, Schedule, utcnow
+from .db import _unique_playlist_name, make_engine
+from .models import (
+    ContentSchedule,
+    Device,
+    MediaAsset,
+    MediaFolder,
+    Playlist,
+    PlaylistEntry,
+    PlaylistItem,
+    Schedule,
+    utcnow,
+)
+from .scheduler import resolve_effective_playlist
 from .transcode import ALLOWED_HINT, MediaError, detect_kind, process_image, transcode_video
 from .ws import ConnectionManager
 
@@ -69,6 +80,7 @@ class DevicePatch(BaseModel):
     approved: bool | None = None
     rotation_enabled: bool | None = None
     nav_hide_s: int | None = Field(default=None, ge=0, le=3600)
+    default_playlist_id: int | None = None
 
 
 class ItemIn(BaseModel):
@@ -107,6 +119,72 @@ class ConfigIn(BaseModel):
     schedule: ScheduleIn | None = None
     nav_hide_s: int | None = Field(default=None, ge=0, le=3600)
     rotation_enabled: bool | None = None
+
+
+class PlaylistIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=400)
+    items: list[ItemIn] | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        v = re.sub(r"\s+", " ", (v or "").strip())
+        if not v:
+            raise ValueError("Name darf nicht leer sein")
+        return v
+
+
+class PlaylistAssignIn(BaseModel):
+    device_ids: list[str] = Field(default_factory=list)
+
+
+class ContentScheduleIn(BaseModel):
+    playlist_id: int
+    label: str = Field(default="", max_length=120)
+    days: str = "1-5"
+    start_time: str = "09:00"
+    end_time: str = "13:00"
+    priority: int = Field(default=0, ge=-100, le=100)
+    enabled: bool = True
+
+    @field_validator("start_time", "end_time")
+    @classmethod
+    def _time(cls, v: str) -> str:
+        if not TIME_RE.match(v):
+            raise ValueError("Format HH:MM")
+        return v
+
+    @field_validator("days")
+    @classmethod
+    def _days(cls, v: str) -> str:
+        if not DAYS_RE.match(v):
+            raise ValueError("Format z. B. 1-5, 7 oder 1,3,5 (ISO, Mo=1..So=7)")
+        return v
+
+
+class ContentSchedulePatch(BaseModel):
+    playlist_id: int | None = None
+    label: str | None = Field(default=None, max_length=120)
+    days: str | None = None
+    start_time: str | None = None
+    end_time: str | None = None
+    priority: int | None = Field(default=None, ge=-100, le=100)
+    enabled: bool | None = None
+
+    @field_validator("start_time", "end_time")
+    @classmethod
+    def _time(cls, v: str | None) -> str | None:
+        if v is not None and not TIME_RE.match(v):
+            raise ValueError("Format HH:MM")
+        return v
+
+    @field_validator("days")
+    @classmethod
+    def _days(cls, v: str | None) -> str | None:
+        if v is not None and not DAYS_RE.match(v):
+            raise ValueError("Format z. B. 1-5, 7 oder 1,3,5 (ISO, Mo=1..So=7)")
+        return v
 
 
 class FolderIn(BaseModel):
@@ -177,19 +255,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 thumb_tmp = incoming_dir / f"{mid}.thumb.jpg"
                 try:
                     info = transcode_video(raw, out, thumb_tmp)
-                except Exception as e:  # ffmpeg-/Probe-Fehler, Timeout ... -> Status error, Server läuft weiter
+                except Exception as e:
                     msg = str(e) if e.args else type(e).__name__
                     if "Timeout" in type(e).__name__ or "timed out" in msg:
                         msg = "Konvertierung dauerte zu lange"
                     db.expire_all()
                     m = db.get(MediaAsset, mid)
-                    if m is not None:  # sonst währenddessen gelöscht
+                    if m is not None:
                         set_error(db, m, "Konvertierung fehlgeschlagen: " + msg)
                     return
                 new_sha, new_size = hash_file(out)
                 db.expire_all()
                 m = db.get(MediaAsset, mid)
-                if m is None:  # währenddessen gelöscht
+                if m is None:
                     return
                 dup = db.scalar(select(MediaAsset).where(MediaAsset.sha256 == new_sha, MediaAsset.id != mid))
                 if dup is not None:
@@ -206,10 +284,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 m.thumb_path, m.status, m.error_message = thumb_rel, "ready", None
                 try:
                     db.commit()
-                except Exception:
+                except Exception as e:
                     db.rollback()
                     (settings.media_dir / f"{new_sha}.mp4").unlink(missing_ok=True)
-                    set_error(db, m, "Konvertierung fehlgeschlagen: Speichern nicht möglich")
+                    if thumb_rel:
+                        (settings.media_dir / thumb_rel).unlink(missing_ok=True)
+                    m = db.get(MediaAsset, mid)
+                    if m is not None:
+                        set_error(db, m, f"Speichern fehlgeschlagen: {e}")
                     return
                 raw_path(old_sha).unlink(missing_ok=True)
         finally:
@@ -224,7 +306,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             async with job_sem[0]:
                 try:
                     await asyncio.to_thread(transcode_asset, mid)
-                except Exception:  # darf den Server nie beeinträchtigen
+                except Exception:
                     with SessionLocal() as db:
                         m = db.get(MediaAsset, mid)
                         if m is not None and m.status == "processing":
@@ -232,19 +314,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         t = asyncio.get_running_loop().create_task(_go())
         jobs.add(t)
         t.add_done_callback(jobs.discard)
-
-    @asynccontextmanager
-    async def lifespan(_app: FastAPI):
-        with SessionLocal() as db:  # nach Neustart unfertige Konvertierungen fortsetzen
-            for m in db.scalars(select(MediaAsset).where(MediaAsset.status == "processing")).all():
-                start_job(m.id)
-        yield
-        engine.dispose()
-
-    app = FastAPI(title="ICF Space Screen Hub", version=__version__, lifespan=lifespan)
-    app.state.settings = settings
-    app.state.manager = manager
-    app.state.engine = engine
 
     def get_db():
         with SessionLocal() as db:
@@ -276,6 +345,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, "Gerät nicht gefunden")
         return dev
 
+    def get_playlist_or_404(db: Session, playlist_id: int) -> Playlist:
+        pl = db.get(Playlist, playlist_id)
+        if pl is None:
+            raise HTTPException(404, "Playlist nicht gefunden")
+        return pl
+
     def media_out(m: MediaAsset, db: Session | None = None) -> dict:
         out = {
             "id": m.id, "filename": m.filename, "mime": m.mime, "size_bytes": m.size_bytes,
@@ -286,32 +361,104 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "has_thumb": bool(m.thumb_path), "thumb_url": f"/api/media/{m.id}/thumb" if m.thumb_path else None,
         }
         if db is not None:
-            out["used_in"] = db.scalar(select(func.count()).select_from(PlaylistItem).where(PlaylistItem.media_id == m.id))
+            c_entries = db.scalar(select(func.count()).select_from(PlaylistEntry).where(PlaylistEntry.media_id == m.id)) or 0
+            c_legacy = db.scalar(select(func.count()).select_from(PlaylistItem).where(PlaylistItem.media_id == m.id)) or 0
+            out["used_in"] = c_entries + c_legacy
         return out
 
-    def device_out(d: Device, db: Session) -> dict:
-        st = manager.device_state.get(d.id, {})
+    def entry_out(it: PlaylistEntry | PlaylistItem) -> dict:
         return {
-            "id": d.id, "name": d.name, "room": d.room, "status": d.status,
-            "approved": d.status == "approved", "online": manager.is_online(d.id),
-            "ip": d.ip, "last_seen": d.last_seen.isoformat() if d.last_seen else None,
-            "current_item_id": d.current_item_id, "current_view": st.get("current_view"),
-            "tv": st.get("tv"), "config_version": d.config_version, "agent_version": d.agent_version,
-            "nav_hide_s": d.nav_hide_s, "rotation_enabled": d.rotation_enabled,
-            "has_screenshot": bool(d.screenshot_path and Path(d.screenshot_path).is_file()),
-            "playlist_count": db.scalar(select(func.count()).select_from(PlaylistItem).where(PlaylistItem.device_id == d.id)),
-            "created_at": d.created_at.isoformat() if d.created_at else None,
+            "id": it.id, "position": it.position, "type": it.type, "label": it.label,
+            "media_id": it.media_id, "url": it.url, "duration_s": it.duration_s,
+            "options": it.options or {}, "enabled": it.enabled,
+            "media": media_out(it.media) if it.media else None,
         }
 
-    def config_out(d: Device) -> dict:
-        items = []
-        for it in d.items:
-            items.append({
-                "id": it.id, "position": it.position, "type": it.type, "label": it.label,
-                "media_id": it.media_id, "url": it.url, "duration_s": it.duration_s,
-                "options": it.options or {}, "enabled": it.enabled,
-                "media": media_out(it.media) if it.media else None,
-            })
+    def validate_items(db: Session, items: list[ItemIn]) -> None:
+        for i, it in enumerate(items):
+            if it.type in ("image", "video"):
+                if it.media_id is None:
+                    raise HTTPException(422, f"Item {i}: media_id erforderlich")
+                m = db.get(MediaAsset, it.media_id)
+                if m is None:
+                    raise HTTPException(422, f"Item {i}: Medium {it.media_id} existiert nicht")
+                if not m.mime.startswith(it.type):
+                    raise HTTPException(422, f"Item {i}: Medium {it.media_id} ist kein {it.type}")
+                if m.status == "processing":
+                    raise HTTPException(409, f"Item {i}: Medium {it.media_id} wird noch konvertiert")
+                if m.status == "error":
+                    raise HTTPException(409, f"Item {i}: Konvertierung fehlgeschlagen ({m.error_message or 'Fehler'})")
+            elif it.type in ("canva", "web_embed") and not it.url:
+                raise HTTPException(422, f"Item {i}: url erforderlich")
+
+    def ensure_default_playlist(db: Session, d: Device) -> Playlist:
+        if d.default_playlist_id is not None:
+            pl = db.get(Playlist, d.default_playlist_id)
+            if pl is not None:
+                return pl
+        pl = Playlist(name=_unique_playlist_name(db, d.name or d.id), description="")
+        db.add(pl)
+        db.flush()
+        d.default_playlist_id = pl.id
+        if d.active_playlist_id is None:
+            d.active_playlist_id = pl.id
+        return pl
+
+    def playlist_summary(pl: Playlist, db: Session, include_items: bool = False) -> dict:
+        devs = db.scalars(
+            select(Device).where(Device.default_playlist_id == pl.id).order_by(Device.name)
+        ).all()
+        sched_devs = db.scalars(
+            select(Device)
+            .join(ContentSchedule, ContentSchedule.device_id == Device.id)
+            .where(ContentSchedule.playlist_id == pl.id)
+            .distinct()
+            .order_by(Device.name)
+        ).all()
+        entries = sorted(pl.entries, key=lambda x: x.position)
+        enabled = [e for e in entries if e.enabled]
+        first = enabled[0] if enabled else (entries[0] if entries else None)
+        out = {
+            "id": pl.id,
+            "name": pl.name,
+            "description": pl.description or "",
+            "item_count": len(entries),
+            "enabled_count": len(enabled),
+            "preview_item": entry_out(first) if first else None,
+            "assigned_devices": [{"id": d.id, "name": d.name, "online": manager.is_online(d.id)} for d in devs],
+            "scheduled_devices": [{"id": d.id, "name": d.name} for d in sched_devs],
+            "created_at": pl.created_at.isoformat() if pl.created_at else None,
+            "updated_at": pl.updated_at.isoformat() if pl.updated_at else None,
+        }
+        if include_items:
+            out["items"] = [entry_out(e) for e in entries]
+        return out
+
+    def content_schedule_out(cs: ContentSchedule, db: Session) -> dict:
+        pl = db.get(Playlist, cs.playlist_id)
+        dev = db.get(Device, cs.device_id)
+        return {
+            "id": cs.id,
+            "device_id": cs.device_id,
+            "device_name": dev.name if dev else cs.device_id,
+            "playlist_id": cs.playlist_id,
+            "playlist_name": pl.name if pl else "",
+            "label": cs.label or "",
+            "days": cs.days,
+            "start_time": cs.start_time,
+            "end_time": cs.end_time,
+            "priority": cs.priority,
+            "enabled": cs.enabled,
+            "is_active": bool(dev and dev.active_schedule_id == cs.id),
+        }
+
+    def config_out(d: Device, db: Session | None = None) -> dict:
+        if db is not None:
+            eff_pl, _ = resolve_effective_playlist(db, d, settings.tz)
+            raw_entries = sorted(eff_pl.entries, key=lambda x: x.position) if eff_pl is not None else sorted(d.items, key=lambda x: x.position)
+        else:
+            raw_entries = sorted(d.default_playlist.entries, key=lambda x: x.position) if d.default_playlist is not None else sorted(d.items, key=lambda x: x.position)
+        items = [entry_out(it) for it in raw_entries]
         s = d.schedule
         return {
             "version": d.config_version,
@@ -321,10 +468,142 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "rotation_enabled": d.rotation_enabled,
         }
 
-    async def push_config(d: Device) -> bool:
+    def device_out(d: Device, db: Session) -> dict:
+        st = manager.device_state.get(d.id, {})
+        eff_pl, eff_sched = resolve_effective_playlist(db, d, settings.tz)
+        def_pl = db.get(Playlist, d.default_playlist_id) if d.default_playlist_id is not None else None
+        raw_entries = sorted(eff_pl.entries, key=lambda x: x.position) if eff_pl is not None else sorted(d.items, key=lambda x: x.position)
+        enabled_entries = [it for it in raw_entries if it.enabled]
+        first = enabled_entries[0] if enabled_entries else (raw_entries[0] if raw_entries else None)
+        cs_count = db.scalar(
+            select(func.count()).select_from(ContentSchedule).where(ContentSchedule.device_id == d.id)
+        ) or 0
+        cur_item = st["current_item_id"] if "current_item_id" in st else d.current_item_id
+        return {
+            "id": d.id, "name": d.name, "room": d.room, "status": d.status,
+            "approved": d.status == "approved", "online": manager.is_online(d.id),
+            "ip": d.ip, "last_seen": d.last_seen.isoformat() if d.last_seen else None,
+            "current_item_id": cur_item, "current_view": st.get("current_view"),
+            "tv": st.get("tv"), "config_version": d.config_version, "agent_version": d.agent_version,
+            "nav_hide_s": d.nav_hide_s, "rotation_enabled": d.rotation_enabled,
+            "has_screenshot": bool(d.screenshot_path and Path(d.screenshot_path).is_file()),
+            "playlist_count": len(raw_entries),
+            "effective_item_count": len(enabled_entries),
+            "default_playlist_id": d.default_playlist_id,
+            "default_playlist_name": def_pl.name if def_pl else None,
+            "active_playlist_id": eff_pl.id if eff_pl else None,
+            "active_playlist_name": eff_pl.name if eff_pl else None,
+            "active_schedule_id": eff_sched.id if eff_sched else None,
+            "active_schedule_label": (eff_sched.label or (eff_pl.name if eff_pl else "")) if eff_sched else None,
+            "content_schedule_count": cs_count,
+            "preview_item": entry_out(first) if first else None,
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+        }
+
+    async def push_config(d: Device, db: Session | None = None) -> bool:
         if d.status != "approved":
             return False
-        return await manager.send(d.id, {"type": "config_updated", "version": d.config_version, "config": config_out(d)})
+        return await manager.send(d.id, {"type": "config_updated", "version": d.config_version, "config": config_out(d, db)})
+
+    async def evaluate_and_push_device(db: Session, d: Device, force: bool = False, now: datetime | None = None) -> bool:
+        eff_pl, eff_sched = resolve_effective_playlist(db, d, settings.tz, now)
+        eff_pid = eff_pl.id if eff_pl else None
+        eff_sid = eff_sched.id if eff_sched else None
+        changed = (d.active_playlist_id != eff_pid) or (d.active_schedule_id != eff_sid)
+        if changed or force:
+            d.active_playlist_id = eff_pid
+            d.active_schedule_id = eff_sid
+            d.config_version += 1
+            db.commit()
+            db.refresh(d)
+            return await push_config(d, db)
+        return False
+
+    async def evaluate_all_schedules(now: datetime | None = None) -> list[str]:
+        """Prüft für alle freigeschalteten Screens, ob ein Content-Zeitplan gewechselt hat."""
+        pushed_ids: list[str] = []
+        with SessionLocal() as db:
+            devices = db.scalars(select(Device).where(Device.status == "approved")).all()
+            changed: list[Device] = []
+            for d in devices:
+                eff_pl, eff_sched = resolve_effective_playlist(db, d, settings.tz, now)
+                eff_pid = eff_pl.id if eff_pl else None
+                eff_sid = eff_sched.id if eff_sched else None
+                if d.active_playlist_id != eff_pid or d.active_schedule_id != eff_sid:
+                    d.active_playlist_id = eff_pid
+                    d.active_schedule_id = eff_sid
+                    d.config_version += 1
+                    changed.append(d)
+            if changed:
+                db.commit()
+                for d in changed:
+                    db.refresh(d)
+                    await push_config(d, db)
+                    pushed_ids.append(d.id)
+        return pushed_ids
+
+    async def push_playlist_to_affected(db: Session, playlist_id: int) -> list[str]:
+        """Aktualisiert config_version & pusht an alle Screens, die diese Playlist gerade ausspielen."""
+        devices = db.scalars(select(Device)).all()
+        affected: list[Device] = []
+        for d in devices:
+            eff_pl, eff_sched = resolve_effective_playlist(db, d, settings.tz)
+            eff_pid = eff_pl.id if eff_pl else None
+            eff_sid = eff_sched.id if eff_sched else None
+            if eff_pid == playlist_id or d.active_playlist_id == playlist_id:
+                d.active_playlist_id = eff_pid
+                d.active_schedule_id = eff_sid
+                d.config_version += 1
+                affected.append(d)
+        if affected:
+            db.commit()
+        pushed: list[str] = []
+        for d in affected:
+            db.refresh(d)
+            if await push_config(d, db):
+                pushed.append(d.id)
+        return pushed
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        with SessionLocal() as db:  # nach Neustart unfertige Konvertierungen fortsetzen
+            for m in db.scalars(select(MediaAsset).where(MediaAsset.status == "processing")).all():
+                start_job(m.id)
+            # Initialen aktiven Playlist-/Zeitplan-Stand je Device angleichen (ohne Versions-Bump)
+            for d in db.scalars(select(Device)).all():
+                eff_pl, eff_sched = resolve_effective_playlist(db, d, settings.tz)
+                d.active_playlist_id = eff_pl.id if eff_pl else None
+                d.active_schedule_id = eff_sched.id if eff_sched else None
+            db.commit()
+
+        poll_s = max(1, int(os.getenv("CONTENT_SCHEDULE_POLL_S", "20")))
+
+        async def _schedule_loop():
+            while True:
+                try:
+                    await asyncio.sleep(poll_s)
+                    await evaluate_all_schedules()
+                except asyncio.CancelledError:
+                    break
+                except Exception:
+                    pass
+
+        sched_task = asyncio.get_running_loop().create_task(_schedule_loop())
+        try:
+            yield
+        finally:
+            sched_task.cancel()
+            try:
+                await sched_task
+            except asyncio.CancelledError:
+                pass
+            engine.dispose()
+
+    app = FastAPI(title="ICF Space Screen Hub", version=__version__, lifespan=lifespan)
+    app.state.settings = settings
+    app.state.manager = manager
+    app.state.engine = engine
+    app.state.evaluate_all_schedules = evaluate_all_schedules
 
     # ---------- Health ----------
     @app.get("/api/health")
@@ -385,11 +664,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if body.nav_hide_s is not None and body.nav_hide_s != d.nav_hide_s:
             d.nav_hide_s = body.nav_hide_s
             changed_cfg = True
+        if "default_playlist_id" in body.model_fields_set and body.default_playlist_id != d.default_playlist_id:
+            if body.default_playlist_id is not None:
+                get_playlist_or_404(db, body.default_playlist_id)
+            d.default_playlist_id = body.default_playlist_id
+            eff_pl, eff_sched = resolve_effective_playlist(db, d, settings.tz)
+            d.active_playlist_id = eff_pl.id if eff_pl else None
+            d.active_schedule_id = eff_sched.id if eff_sched else None
+            changed_cfg = True
         if changed_cfg:
             d.config_version += 1
         db.commit()
         if d.status == "approved" and (changed_cfg or not was_approved):
-            await push_config(d)
+            await push_config(d, db)
         elif d.status != "approved" and was_approved:
             await manager.send(d.id, {"type": "status_changed", "status": d.status})
         return device_out(d, db)
@@ -413,7 +700,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await manager.disconnect(device_id, ws)
         return Response(status_code=204)
 
-    # ---------- Config ----------
+    # ---------- Config (backwards-compatible per-device API) ----------
     @app.get("/api/devices/{device_id}/config")
     def get_config(device_id: str, db: Session = Depends(get_db),
                    authorization: str | None = Header(default=None), x_admin_token: str | None = Header(default=None)):
@@ -422,34 +709,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             dev = device_by_token(db, bearer(authorization))
             if dev is None or dev.id != device_id:
                 raise HTTPException(401, "Token erforderlich")
-        return config_out(d)
+        return config_out(d, db)
 
     @app.put("/api/devices/{device_id}/config", dependencies=[Depends(require_admin)])
     async def put_config(device_id: str, body: ConfigIn, db: Session = Depends(get_db)):
         d = get_device(db, device_id)
-        for i, it in enumerate(body.items):
-            if it.type in ("image", "video"):
-                if it.media_id is None:
-                    raise HTTPException(422, f"Item {i}: media_id erforderlich")
-                m = db.get(MediaAsset, it.media_id)
-                if m is None:
-                    raise HTTPException(422, f"Item {i}: Medium {it.media_id} existiert nicht")
-                if not m.mime.startswith(it.type):
-                    raise HTTPException(422, f"Item {i}: Medium ist kein {it.type}")
-                if m.status != "ready":
-                    raise HTTPException(409, f"Item {i}: Medium ist noch nicht bereit ({'wird konvertiert' if m.status == 'processing' else 'Konvertierung fehlgeschlagen'})")
-            elif it.type in ("canva", "web_embed") and not it.url:
-                raise HTTPException(422, f"Item {i}: url erforderlich")
+        validate_items(db, body.items)
         try:
+            pl = ensure_default_playlist(db, d)
             d.current_item_id = None
             d.items.clear()
+            pl.entries.clear()
             db.flush()
             for pos, it in enumerate(body.items):
-                d.items.append(PlaylistItem(
+                pl.entries.append(PlaylistEntry(
                     position=pos, type=it.type, label=it.label,
                     media_id=it.media_id if it.type in ("image", "video") else None,
                     url=it.url, duration_s=it.duration_s, options=it.options, enabled=it.enabled,
                 ))
+            pl.updated_at = utcnow()
             if body.schedule is not None:
                 if d.schedule is None:
                     d.schedule = Schedule(device_id=d.id)
@@ -459,14 +737,208 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 d.nav_hide_s = body.nav_hide_s
             if body.rotation_enabled is not None:
                 d.rotation_enabled = body.rotation_enabled
+            eff_pl, eff_sched = resolve_effective_playlist(db, d, settings.tz)
+            d.active_playlist_id = eff_pl.id if eff_pl else None
+            d.active_schedule_id = eff_sched.id if eff_sched else None
             d.config_version += 1
+            # Auch weitere Screens aktualisieren, die dieselbe Playlist aktiv nutzen
+            other_affected: list[Device] = []
+            for other in db.scalars(select(Device).where(Device.id != d.id)).all():
+                opl, _ = resolve_effective_playlist(db, other, settings.tz)
+                if opl is not None and opl.id == pl.id:
+                    other.config_version += 1
+                    other_affected.append(other)
             db.commit()
         except Exception:
             db.rollback()
             raise
         db.refresh(d)
-        pushed = await push_config(d)
-        return {**config_out(d), "pushed": pushed}
+        pushed = await push_config(d, db)
+        for other in other_affected:
+            db.refresh(other)
+            await push_config(other, db)
+        return {**config_out(d, db), "pushed": pushed}
+
+    # ---------- Reusable Playlists ----------
+    @app.get("/api/playlists", dependencies=[Depends(require_admin)])
+    def list_playlists(db: Session = Depends(get_db)):
+        pls = db.scalars(select(Playlist).order_by(Playlist.name)).all()
+        return [playlist_summary(pl, db) for pl in pls]
+
+    @app.post("/api/playlists", dependencies=[Depends(require_admin)], status_code=201)
+    def create_playlist(body: PlaylistIn, db: Session = Depends(get_db)):
+        if body.items:
+            validate_items(db, body.items)
+        pl = Playlist(name=body.name, description=body.description or "")
+        db.add(pl)
+        db.flush()
+        for pos, it in enumerate(body.items or []):
+            pl.entries.append(PlaylistEntry(
+                position=pos, type=it.type, label=it.label,
+                media_id=it.media_id if it.type in ("image", "video") else None,
+                url=it.url, duration_s=it.duration_s, options=it.options, enabled=it.enabled,
+            ))
+        db.commit()
+        db.refresh(pl)
+        return playlist_summary(pl, db, include_items=True)
+
+    @app.get("/api/playlists/{playlist_id}", dependencies=[Depends(require_admin)])
+    def read_playlist(playlist_id: int, db: Session = Depends(get_db)):
+        return playlist_summary(get_playlist_or_404(db, playlist_id), db, include_items=True)
+
+    @app.put("/api/playlists/{playlist_id}", dependencies=[Depends(require_admin)])
+    async def update_playlist(playlist_id: int, body: PlaylistIn, db: Session = Depends(get_db)):
+        pl = get_playlist_or_404(db, playlist_id)
+        if body.items is not None:
+            validate_items(db, body.items)
+        try:
+            pl.name = body.name
+            pl.description = body.description or ""
+            if body.items is not None:
+                pl.entries.clear()
+                db.flush()
+                for pos, it in enumerate(body.items):
+                    pl.entries.append(PlaylistEntry(
+                        position=pos, type=it.type, label=it.label,
+                        media_id=it.media_id if it.type in ("image", "video") else None,
+                        url=it.url, duration_s=it.duration_s, options=it.options, enabled=it.enabled,
+                    ))
+            pl.updated_at = utcnow()
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        pushed_devices = await push_playlist_to_affected(db, pl.id)
+        db.refresh(pl)
+        return {**playlist_summary(pl, db, include_items=True), "pushed_devices": pushed_devices}
+
+    @app.post("/api/playlists/{playlist_id}/duplicate", dependencies=[Depends(require_admin)], status_code=201)
+    def duplicate_playlist(playlist_id: int, db: Session = Depends(get_db)):
+        src = get_playlist_or_404(db, playlist_id)
+        dup = Playlist(name=_unique_playlist_name(db, f"{src.name} (Kopie)"), description=src.description or "")
+        db.add(dup)
+        db.flush()
+        for pos, it in enumerate(src.entries):
+            dup.entries.append(PlaylistEntry(
+                position=pos, type=it.type, label=it.label, media_id=it.media_id,
+                url=it.url, duration_s=it.duration_s, options=dict(it.options or {}), enabled=it.enabled,
+            ))
+        db.commit()
+        db.refresh(dup)
+        return playlist_summary(dup, db, include_items=True)
+
+    @app.delete("/api/playlists/{playlist_id}", dependencies=[Depends(require_admin)], status_code=204)
+    async def delete_playlist(playlist_id: int, db: Session = Depends(get_db)):
+        pl = get_playlist_or_404(db, playlist_id)
+        affected_ids = {
+            d.id for d in db.scalars(select(Device)).all()
+            if d.default_playlist_id == pl.id or d.active_playlist_id == pl.id
+        }
+        for cs in db.scalars(select(ContentSchedule).where(ContentSchedule.playlist_id == pl.id)).all():
+            affected_ids.add(cs.device_id)
+        for d in db.scalars(select(Device).where(Device.default_playlist_id == pl.id)).all():
+            d.default_playlist_id = None
+        db.delete(pl)
+        db.commit()
+        for did in affected_ids:
+            d = db.get(Device, did)
+            if d is not None:
+                await evaluate_and_push_device(db, d, force=True)
+        return Response(status_code=204)
+
+    @app.post("/api/playlists/{playlist_id}/assign", dependencies=[Depends(require_admin)])
+    async def assign_playlist(playlist_id: int, body: PlaylistAssignIn, db: Session = Depends(get_db)):
+        pl = get_playlist_or_404(db, playlist_id)
+        target_ids = set(body.device_ids)
+        for did in target_ids:
+            get_device(db, did)
+        changed: list[Device] = []
+        for d in db.scalars(select(Device)).all():
+            if d.id in target_ids and d.default_playlist_id != pl.id:
+                d.default_playlist_id = pl.id
+                changed.append(d)
+            elif d.id not in target_ids and d.default_playlist_id == pl.id:
+                d.default_playlist_id = None
+                changed.append(d)
+        db.commit()
+        pushed: list[str] = []
+        for d in changed:
+            if await evaluate_and_push_device(db, d, force=True):
+                pushed.append(d.id)
+        db.refresh(pl)
+        return {**playlist_summary(pl, db, include_items=True), "pushed_devices": pushed}
+
+    # ---------- Content Schedules ----------
+    @app.get("/api/content-schedules", dependencies=[Depends(require_admin)])
+    def list_all_content_schedules(db: Session = Depends(get_db)):
+        rows = db.scalars(select(ContentSchedule).order_by(ContentSchedule.device_id, ContentSchedule.start_time, ContentSchedule.id)).all()
+        return [content_schedule_out(cs, db) for cs in rows]
+
+    @app.get("/api/devices/{device_id}/content-schedules", dependencies=[Depends(require_admin)])
+    def list_device_content_schedules(device_id: str, db: Session = Depends(get_db)):
+        get_device(db, device_id)
+        rows = db.scalars(
+            select(ContentSchedule).where(ContentSchedule.device_id == device_id)
+            .order_by(ContentSchedule.start_time, ContentSchedule.id)
+        ).all()
+        return [content_schedule_out(cs, db) for cs in rows]
+
+    @app.post("/api/devices/{device_id}/content-schedules", dependencies=[Depends(require_admin)], status_code=201)
+    async def create_content_schedule(device_id: str, body: ContentScheduleIn, db: Session = Depends(get_db)):
+        d = get_device(db, device_id)
+        get_playlist_or_404(db, body.playlist_id)
+        cs = ContentSchedule(
+            device_id=d.id, playlist_id=body.playlist_id, label=body.label.strip(),
+            days=body.days, start_time=body.start_time, end_time=body.end_time,
+            priority=body.priority, enabled=body.enabled,
+        )
+        db.add(cs)
+        db.commit()
+        db.refresh(cs)
+        await evaluate_and_push_device(db, d)
+        db.refresh(cs)
+        return content_schedule_out(cs, db)
+
+    @app.patch("/api/content-schedules/{schedule_id}", dependencies=[Depends(require_admin)])
+    async def patch_content_schedule(schedule_id: int, body: ContentSchedulePatch, db: Session = Depends(get_db)):
+        cs = db.get(ContentSchedule, schedule_id)
+        if cs is None:
+            raise HTTPException(404, "Content-Zeitplan nicht gefunden")
+        if body.playlist_id is not None:
+            get_playlist_or_404(db, body.playlist_id)
+            cs.playlist_id = body.playlist_id
+        if body.label is not None:
+            cs.label = body.label.strip()
+        if body.days is not None:
+            cs.days = body.days
+        if body.start_time is not None:
+            cs.start_time = body.start_time
+        if body.end_time is not None:
+            cs.end_time = body.end_time
+        if body.priority is not None:
+            cs.priority = body.priority
+        if body.enabled is not None:
+            cs.enabled = body.enabled
+        db.commit()
+        d = db.get(Device, cs.device_id)
+        if d is not None:
+            await evaluate_and_push_device(db, d, force=(d.active_schedule_id == cs.id))
+        db.refresh(cs)
+        return content_schedule_out(cs, db)
+
+    @app.delete("/api/content-schedules/{schedule_id}", dependencies=[Depends(require_admin)], status_code=204)
+    async def delete_content_schedule(schedule_id: int, db: Session = Depends(get_db)):
+        cs = db.get(ContentSchedule, schedule_id)
+        if cs is None:
+            raise HTTPException(404, "Content-Zeitplan nicht gefunden")
+        did = cs.device_id
+        was_active = bool(db.get(Device, did) and db.get(Device, did).active_schedule_id == cs.id)
+        db.delete(cs)
+        db.commit()
+        d = db.get(Device, did)
+        if d is not None:
+            await evaluate_and_push_device(db, d, force=was_active)
+        return Response(status_code=204)
 
     # ---------- Commands ----------
     @app.post("/api/devices/{device_id}/command", dependencies=[Depends(require_admin)], status_code=202)
@@ -531,7 +1003,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         names = {f.name: f for f in db.scalars(select(MediaFolder).order_by(MediaFolder.name))}
         for n in counts:
             if n and n not in names:
-                names[n] = None  # Ordner nur über Medien bekannt
+                names[n] = None
         return [{"name": n, "count": counts.get(n, 0),
                  "created_at": names[n].created_at.isoformat() if names[n] else None}
                 for n in sorted(names, key=str.casefold)]
@@ -674,7 +1146,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if request.headers.get("if-none-match") == etag:
             return Response(status_code=304, headers={"ETag": etag})
         headers = {"ETag": etag, "Cache-Control": "public, max-age=31536000, immutable"}
-        if m.mime == "image/svg+xml":  # Skripte in direkt geöffneten SVGs sperren
+        if m.mime == "image/svg+xml":
             headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
         return FileResponse(media_path(m), media_type=m.mime, filename=m.filename,
                             content_disposition_type="inline", headers=headers)
@@ -698,9 +1170,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         m = db.get(MediaAsset, media_id)
         if m is None:
             raise HTTPException(404, "Medium nicht gefunden")
-        used = db.scalars(select(PlaylistItem.device_id).where(PlaylistItem.media_id == media_id)).all()
-        if used:
-            raise HTTPException(409, {"detail": "Medium wird in Playlists verwendet", "devices": sorted(set(used))})
+        used_pl_ids = sorted(set(db.scalars(select(PlaylistEntry.playlist_id).where(PlaylistEntry.media_id == media_id)).all()))
+        used_legacy_devs = list(db.scalars(select(PlaylistItem.device_id).where(PlaylistItem.media_id == media_id)).all())
+        if used_pl_ids or used_legacy_devs:
+            pl_names = db.scalars(select(Playlist.name).where(Playlist.id.in_(used_pl_ids))).all() if used_pl_ids else []
+            dev_ids = set(used_legacy_devs)
+            if used_pl_ids:
+                dev_ids.update(db.scalars(select(Device.id).where(Device.default_playlist_id.in_(used_pl_ids))).all())
+            raise HTTPException(409, {
+                "detail": "Medium wird in Playlists verwendet",
+                "playlists": sorted(pl_names),
+                "devices": sorted(dev_ids),
+            })
         paths = [media_path(m), raw_path(m.sha256)]
         if m.thumb_path:
             paths.append(settings.media_dir / m.thumb_path)
@@ -723,11 +1204,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await manager.connect(device_id, ws)
             d.ip = ws.client.host if ws.client else d.ip
             d.last_seen = utcnow()
+            eff_pl, eff_sched = resolve_effective_playlist(db, d, settings.tz)
+            d.active_playlist_id = eff_pl.id if eff_pl else None
+            d.active_schedule_id = eff_sched.id if eff_sched else None
             db.commit()
             await ws.send_json({"type": "hello", "status": d.status, "server_version": __version__})
             if d.status == "approved":
                 db.refresh(d)
-                await ws.send_json({"type": "config_updated", "version": d.config_version, "config": config_out(d)})
+                await ws.send_json({"type": "config_updated", "version": d.config_version, "config": config_out(d, db)})
         try:
             while True:
                 raw = await ws.receive_text()
@@ -755,10 +1239,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         if msg.get("agent_version"):
                             d.agent_version = str(msg["agent_version"])
                         cid = msg.get("current_item_id")
-                        if cid is None or db.get(PlaylistItem, cid) is not None:
-                            d.current_item_id = cid
+                        if cid is None or db.get(PlaylistEntry, cid) is not None or db.get(PlaylistItem, cid) is not None:
+                            st["current_item_id"] = cid
+                            if cid is None or db.get(PlaylistItem, cid) is not None:
+                                d.current_item_id = cid
                         if isinstance(msg.get("config_version"), int) and msg["config_version"] != d.config_version and d.status == "approved":
-                            await ws.send_json({"type": "config_updated", "version": d.config_version, "config": config_out(d)})
+                            await ws.send_json({"type": "config_updated", "version": d.config_version, "config": config_out(d, db)})
                     elif mtype == "command_result":
                         cid = msg.get("id")
                         if cid in manager.command_results:
@@ -782,6 +1268,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(build_router(settings, SessionLocal, manager, {
         "device_out": device_out, "config_out": config_out, "push_config": push_config, "media_out": media_out,
         "ingest_media": ingest_media, "get_job_tasks": lambda: jobs,
+        "ensure_default_playlist": ensure_default_playlist,
+        "playlist_summary": playlist_summary,
+        "content_schedule_out": content_schedule_out,
+        "evaluate_and_push_device": evaluate_and_push_device,
+        "push_playlist_to_affected": push_playlist_to_affected,
     }))
 
     # ---------- Static frontend ----------

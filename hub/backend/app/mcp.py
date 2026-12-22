@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, select
 
 from . import __version__
-from .models import Device, MediaAsset, PlaylistItem, Schedule
+from .models import ContentSchedule, Device, MediaAsset, Playlist, PlaylistEntry, Schedule, utcnow
 from .transcode import MediaError
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -60,6 +60,17 @@ TOOLS = [
     ("set_playlist", "Komplette Playlist ersetzen (z. B. Umsortieren) und pushen.",
      _schema({**DEV, "items": {"type": "array", "items": {"type": "object", "properties": ITEM_PROPS, "required": ["type"]}}},
              ["device_id_or_name", "items"])),
+    ("list_playlists", "Alle wiederverwendbaren Playlists inkl. zugeordneter Screens.", _schema({}, [])),
+    ("assign_playlist", "Eine wiederverwendbare Playlist als Standard-Playlist einem Screen zuweisen und pushen.",
+     _schema({**DEV, "playlist_id_or_name": {"type": "string", "description": "Playlist-ID oder Name (case-insensitive)"}},
+             ["device_id_or_name", "playlist_id_or_name"])),
+    ("list_content_schedules", "Content-Zeitpläne (optional gefiltert nach Screen).",
+     _schema({"device_id_or_name": DEV["device_id_or_name"]}, [])),
+    ("set_content_schedule", "Neuen Content-Zeitplan für einen Screen anlegen (HH:MM, days z. B. '1-5' oder '7') und sofort auswerten.",
+     _schema({**DEV, "playlist_id_or_name": {"type": "string"}, "days": {"type": "string"},
+              "start_time": {"type": "string"}, "end_time": {"type": "string"},
+              "label": {"type": "string"}, "priority": {"type": "integer"}, "enabled": {"type": "boolean"}},
+             ["device_id_or_name", "playlist_id_or_name", "days", "start_time", "end_time"])),
     ("list_media", "Medien der Hub-Bibliothek.", _schema({}, [])),
     ("upload_media_from_url", f"Bild/Video (JPG, PNG, SVG, HEIF/HEIC, WebP, MP4, MOV, WebM, AVI; max {MAX_URL_MB} MB) von http(s)-URL in die Bibliothek laden. Videos werden automatisch in Pi-freundliches MP4 konvertiert.",
      _schema({"url": {"type": "string"}, "filename": {"type": "string"}}, ["url"])),
@@ -79,8 +90,13 @@ class ToolError(Exception):
 def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> APIRouter:
     router = APIRouter()
     token = os.getenv("MCP_TOKEN") or settings.admin_token or ""
-    device_out, config_out, push_config, media_out = h["device_out"], h["config_out"], h["push_config"], h["media_out"]
+    device_out, config_out, push_config = h["device_out"], h["config_out"], h["push_config"]
     ingest_media = h["ingest_media"]
+    ensure_default_playlist = h["ensure_default_playlist"]
+    playlist_summary = h["playlist_summary"]
+    content_schedule_out = h["content_schedule_out"]
+    evaluate_and_push_device = h["evaluate_and_push_device"]
+    push_playlist_to_affected = h["push_playlist_to_affected"]
 
     def find_device(db, key: str) -> Device:
         key = (key or "").strip()
@@ -94,6 +110,21 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
             names = [f"{x.name or '-'} ({x.id})" for x in db.scalars(select(Device))]
             raise ToolError(f"Screen '{key}' nicht gefunden. Verfügbar: {', '.join(names) or 'keine'}")
         return d
+
+    def find_playlist(db, key: Any) -> Playlist:
+        s = str(key or "").strip()
+        pl = None
+        if s.isdigit():
+            pl = db.get(Playlist, int(s))
+        if pl is None:
+            matches = db.scalars(select(Playlist).where(func.lower(Playlist.name) == s.lower())).all()
+            if len(matches) > 1:
+                raise ToolError(f"Playlist '{s}' ist mehrdeutig – bitte Playlist-ID nutzen")
+            pl = matches[0] if matches else None
+        if pl is None:
+            names = [f"{x.name} ({x.id})" for x in db.scalars(select(Playlist))]
+            raise ToolError(f"Playlist '{s}' nicht gefunden. Verfügbar: {', '.join(names) or 'keine'}")
+        return pl
 
     def validate(db, t: str, url, media_id):
         if t not in ITEM_TYPES:
@@ -113,7 +144,7 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
         elif t in ("canva", "web_embed") and not url:
             raise ToolError("url erforderlich für canva/web_embed")
 
-    def make_item(db, a: dict) -> PlaylistItem:
+    def make_entry(db, a: dict) -> PlaylistEntry:
         t = a.get("type")
         validate(db, t, a.get("url"), a.get("media_id"))
         opts = {}
@@ -121,21 +152,33 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
             opts["zoom"] = float(a["zoom"])
         if t == "verse_board" and a.get("background_image"):
             opts["background_image"] = True
-        return PlaylistItem(type=t, label=a.get("title") or a.get("label") or "",
-                            url=a.get("url"), media_id=int(a["media_id"]) if t in ("image", "video") else None,
-                            duration_s=int(a.get("duration_sec") or 30), options=opts,
-                            enabled=bool(a.get("enabled", True)))
+        return PlaylistEntry(
+            type=t, label=a.get("title") or a.get("label") or "",
+            url=a.get("url"), media_id=int(a["media_id"]) if t in ("image", "video") else None,
+            duration_s=int(a.get("duration_sec") or 30), options=opts,
+            enabled=bool(a.get("enabled", True)),
+        )
 
-    def renumber(items: list[PlaylistItem]):
-        for i, it in enumerate(items):
+    def renumber(entries: list[PlaylistEntry]):
+        for i, it in enumerate(entries):
             it.position = i
 
-    async def commit_push(db, d: Device) -> dict:
+    async def commit_push(db, d: Device, pl: Playlist | None = None) -> dict:
+        if pl is not None:
+            pl.updated_at = utcnow()
+            db.commit()
+            db.expire_all()
+            pushed_ids = await push_playlist_to_affected(db, pl.id)
+            db.refresh(d)
+            pushed = d.id in pushed_ids
+            if not pushed and d.status == "approved":
+                pushed = await push_config(d, db)
+            return {**config_out(d, db), "pushed": pushed, "device_id": d.id, "device_name": d.name}
         d.config_version += 1
         db.commit()
         db.refresh(d)
-        pushed = await push_config(d)
-        return {**config_out(d), "pushed": pushed, "device_id": d.id, "device_name": d.name}
+        pushed = await push_config(d, db)
+        return {**config_out(d, db), "pushed": pushed, "device_id": d.id, "device_name": d.name}
 
     def sched(d):
         s = d.schedule
@@ -144,8 +187,17 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
     async def call(name: str, a: dict) -> Any:
         with SessionLocal() as db:
             if name == "list_devices":
-                return [{k: o[k] for k in ("id", "name", "room", "status", "online", "last_seen", "playlist_count")}
+                return [{k: o[k] for k in ("id", "name", "room", "status", "online", "last_seen", "playlist_count",
+                                           "active_playlist_name", "active_schedule_label")}
                         for o in (device_out(d, db) for d in db.scalars(select(Device).order_by(Device.name)))]
+            if name == "list_playlists":
+                return [playlist_summary(pl, db) for pl in db.scalars(select(Playlist).order_by(Playlist.name)).all()]
+            if name == "list_content_schedules":
+                q = select(ContentSchedule).order_by(ContentSchedule.device_id, ContentSchedule.start_time, ContentSchedule.id)
+                if a.get("device_id_or_name"):
+                    d = find_device(db, a["device_id_or_name"])
+                    q = q.where(ContentSchedule.device_id == d.id)
+                return [content_schedule_out(cs, db) for cs in db.scalars(q).all()]
             if name == "list_media":
                 return [{"id": m.id, "filename": m.filename, "mime_type": m.mime, "status": m.status, "size_bytes": m.size_bytes, "url": f"/api/media/{m.id}/file"}
                         for m in db.scalars(select(MediaAsset).order_by(MediaAsset.created_at.desc()))]
@@ -153,30 +205,54 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
                 return await upload_url(db, a.get("url", ""), a.get("filename"))
             d = find_device(db, a.get("device_id_or_name", ""))
             if name == "get_device":
-                return {**device_out(d, db), "playlist": config_out(d)["items"], "schedule": sched(d),
+                return {**device_out(d, db), "playlist": config_out(d, db)["items"], "schedule": sched(d),
                         "screenshot_url": f"/api/devices/{d.id}/screenshot"}
             if name == "get_playlist":
-                return {"device_id": d.id, "device_name": d.name, "items": config_out(d)["items"]}
+                return {"device_id": d.id, "device_name": d.name, "items": config_out(d, db)["items"]}
+            if name == "assign_playlist":
+                pl = find_playlist(db, a.get("playlist_id_or_name"))
+                d.default_playlist_id = pl.id
+                db.commit()
+                pushed = await evaluate_and_push_device(db, d, force=True)
+                return {"device_id": d.id, "device_name": d.name, "playlist_id": pl.id, "playlist_name": pl.name, "pushed": pushed}
+            if name == "set_content_schedule":
+                from .main import ContentScheduleIn
+                pl = find_playlist(db, a.get("playlist_id_or_name"))
+                try:
+                    cs_in = ContentScheduleIn(
+                        playlist_id=pl.id, label=a.get("label") or "", days=a.get("days", ""),
+                        start_time=a.get("start_time", ""), end_time=a.get("end_time", ""),
+                        priority=int(a.get("priority") or 0), enabled=bool(a.get("enabled", True)),
+                    )
+                except Exception as e:
+                    raise ToolError(f"Ungültiger Content-Zeitplan: {e}")
+                cs = ContentSchedule(device_id=d.id, **cs_in.model_dump())
+                db.add(cs)
+                db.commit()
+                db.refresh(cs)
+                pushed = await evaluate_and_push_device(db, d)
+                db.refresh(cs)
+                return {**content_schedule_out(cs, db), "pushed": pushed}
             if name == "get_schedule":
                 return {"device_id": d.id, "device_name": d.name, "schedule": sched(d)}
             if name == "add_playlist_item":
-                it = make_item(db, a)
-                items = list(d.items)
+                pl = ensure_default_playlist(db, d)
+                it = make_entry(db, a)
+                entries = list(pl.entries)
                 pos = a.get("position")
-                items.insert(len(items) if pos is None else max(0, min(int(pos), len(items))), it)
-                d.items.append(it)
-                renumber(items)
-                return await commit_push(db, d)
+                entries.insert(len(entries) if pos is None else max(0, min(int(pos), len(entries))), it)
+                pl.entries.append(it)
+                renumber(entries)
+                return await commit_push(db, d, pl)
             if name in ("update_playlist_item", "remove_playlist_item"):
-                items = list(d.items)
-                it = next((x for x in items if x.id == int(a.get("item_id", -1))), None)
+                pl = ensure_default_playlist(db, d)
+                entries = list(pl.entries)
+                it = next((x for x in entries if x.id == int(a.get("item_id", -1))), None)
                 if it is None:
                     raise ToolError(f"Item {a.get('item_id')} gehört nicht zu '{d.name or d.id}'")
                 if name == "remove_playlist_item":
-                    if d.current_item_id == it.id:
-                        d.current_item_id = None
-                    items.remove(it)
-                    d.items.remove(it)
+                    entries.remove(it)
+                    pl.entries.remove(it)
                 else:
                     if "title" in a: it.label = a["title"] or ""
                     if "url" in a: it.url = a["url"]
@@ -196,22 +272,24 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
                         it.options = opts
                     validate(db, it.type, it.url, it.media_id)
                     if a.get("position") is not None:
-                        items.remove(it)
-                        items.insert(max(0, min(int(a["position"]), len(items))), it)
-                renumber(items)
-                return await commit_push(db, d)
+                        entries.remove(it)
+                        entries.insert(max(0, min(int(a["position"]), len(entries))), it)
+                renumber(entries)
+                return await commit_push(db, d, pl)
             if name == "set_playlist":
                 raw = a.get("items")
                 if not isinstance(raw, list):
                     raise ToolError("items muss eine Liste sein")
-                new = [make_item(db, x) for x in raw]
+                pl = ensure_default_playlist(db, d)
+                new = [make_entry(db, x) for x in raw]
                 d.current_item_id = None
                 d.items.clear()
+                pl.entries.clear()
                 db.flush()
                 for it in new:
-                    d.items.append(it)
+                    pl.entries.append(it)
                 renumber(new)
-                return await commit_push(db, d)
+                return await commit_push(db, d, pl)
             if name == "set_schedule":
                 from .main import ScheduleIn
                 try:
@@ -271,7 +349,6 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
                 m, dup = await ingest_media(db, Path(tmp), digest, size, name, "")
             except MediaError as e:
                 raise ToolError(e.message)
-            # Videos werden im Hintergrund konvertiert: kurz warten, damit media_id direkt nutzbar ist
             deadline = asyncio.get_running_loop().time() + VIDEO_WAIT_S
             while m.status == "processing" and asyncio.get_running_loop().time() < deadline:
                 await asyncio.sleep(1)
@@ -305,7 +382,7 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
             return ok(id_, {"protocolVersion": pv if pv in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
                             "capabilities": {"tools": {"listChanged": False}},
                             "serverInfo": {"name": "icf-space-screen-hub", "version": __version__},
-                            "instructions": "Screens (Pis) im ICF Heilbronn steuern: Playlists, Medien, TV-Zeitpläne. "
+                            "instructions": "Screens (Pis) im ICF Heilbronn steuern: Playlists, Content-Zeitpläne, Medien, TV-Zeitpläne. "
                                             "Screens per ID oder Name ansprechen."})
         if method == "ping":
             return ok(id_, {})
@@ -348,7 +425,6 @@ def build_router(settings, SessionLocal, manager, h: dict[str, Callable]) -> API
     @router.get("/mcp", include_in_schema=False)
     @router.delete("/mcp", include_in_schema=False)
     async def mcp_other(request: Request):
-        # stateless server: no SSE stream / sessions
         return Response(status_code=405, headers={"Allow": "POST"})
 
     return router
