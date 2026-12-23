@@ -34,6 +34,7 @@ def make_app(agent) -> web.Application:
     r.add_get("/api/state", state)
     r.add_post("/api/view", set_view)
     r.add_post("/api/canva-state", canva_state)
+    r.add_post("/api/presentation-state", presentation_state)
     r.add_get("/api/verse", verse)
     r.add_get("/verse", verse_v1)
     r.add_get("/events", events)
@@ -69,6 +70,15 @@ async def canva_state(req: web.Request) -> web.Response:
         agent.canva_autoplay = bool(body["autoplay"])
     await agent.send_status()
     return web.json_response({"ok": True})
+
+
+async def presentation_state(req: web.Request) -> web.Response:
+    body = await req.json()
+    agent = req.app["agent"]
+    if "hold" in body:
+        agent.presentation_hold = bool(body["hold"])
+        await agent.send_status()
+    return web.json_response({"ok": True, "presentation_hold": agent.presentation_hold})
 
 
 async def events(req: web.Request) -> web.StreamResponse:

@@ -37,7 +37,7 @@ from .transcode import ALLOWED_HINT, MediaError, detect_kind, process_image, tra
 from .ws import ConnectionManager
 
 ITEM_TYPES = ("image", "video", "canva", "web_embed", "verse_board")
-COMMANDS = ("tv_on", "tv_off", "goto", "switch_view", "reload", "reboot", "screenshot", "canva_step", "canva_autoplay")
+COMMANDS = ("tv_on", "tv_off", "goto", "switch_view", "reload", "reboot", "screenshot", "canva_step", "canva_autoplay", "presentation_hold")
 ALLOWED_MIME = {
     "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
     "image/svg+xml": ".svg",
@@ -213,7 +213,7 @@ def clean_folder(v: str, allow_empty: bool = True) -> str:
 
 
 class CommandIn(BaseModel):
-    action: Literal["tv_on", "tv_off", "goto", "switch_view", "reload", "reboot", "screenshot", "canva_step", "canva_autoplay"]
+    action: Literal["tv_on", "tv_off", "goto", "switch_view", "reload", "reboot", "screenshot", "canva_step", "canva_autoplay", "presentation_hold"]
     args: dict[str, Any] = Field(default_factory=dict)
     payload: dict[str, Any] | None = None  # alias for args
 
@@ -492,6 +492,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "canva_page": st.get("canva_page"),
             "canva_pages": st.get("canva_pages"),
             "canva_autoplay": st.get("canva_autoplay"),
+            "presentation_hold": st.get("presentation_hold"),
             "tv": st.get("tv"), "config_version": d.config_version, "agent_version": d.agent_version,
             "nav_hide_s": d.nav_hide_s, "rotation_enabled": d.rotation_enabled,
             "has_screenshot": bool(d.screenshot_path and Path(d.screenshot_path).is_file()),
@@ -1239,7 +1240,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         await ws.send_json({"type": "heartbeat_ack", "ts": datetime.now().astimezone().isoformat()})
                     elif mtype == "status":
                         st = manager.device_state.setdefault(device_id, {})
-                        for k in ("current_view", "tv", "cache_ok", "config_version", "canva_page", "canva_pages", "canva_autoplay"):
+                        for k in ("current_view", "tv", "cache_ok", "config_version", "canva_page", "canva_pages", "canva_autoplay", "presentation_hold"):
                             if k in msg:
                                 st[k] = msg[k]
                         if "canva_page" not in msg:

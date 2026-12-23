@@ -1,15 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, blobUrl, type Device, type Playlist } from "./api";
+import { api, blobUrl, type Device, type Item, type Playlist, type PlaylistDetail } from "./api";
 import { Icon } from "./icons";
-import { SlideThumb, Switch } from "./ui";
+import { SlideThumb, Switch, TYPE_META } from "./ui";
 
 type Toast = { id: number; t: string; err: boolean };
+
+function statusLine(dev: Device): string {
+  if (!dev.online) return "Offline – kein Live-Status";
+  const it = dev.current_item;
+  if (it?.label) return it.label;
+  if (dev.current_view) return String(dev.current_view);
+  if (dev.effective_item_count > 0) return "Playlist läuft …";
+  return "Kein Inhalt zugewiesen";
+}
 
 export default function RemoteView() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [deviceId, setDeviceId] = useState("");
   const [dev, setDev] = useState<Device | null>(null);
+  const [plDetail, setPlDetail] = useState<PlaylistDetail | null>(null);
   const [shot, setShot] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [busy, setBusy] = useState(false);
@@ -58,17 +68,26 @@ export default function RemoteView() {
   }, [deviceId]);
 
   useEffect(() => {
-  let url: string | null = null;
-  let alive = true;
-  if (!dev?.has_screenshot) { setShot(null); return () => {}; }
-  blobUrl("/api/devices/" + dev.id + "/screenshot").then((u) => {
-    if (alive) { url = u; setShot(u); }
-  }).catch(() => { if (alive) setShot(null); });
-  return () => {
-    alive = false;
-    if (url) URL.revokeObjectURL(url);
-  };
-}, [dev?.id, dev?.has_screenshot, dev?.config_version]);
+    if (!dev?.active_playlist_id) { setPlDetail(null); return; }
+    let alive = true;
+    api.playlist(dev.active_playlist_id).then((p) => { if (alive) setPlDetail(p); }).catch(() => { if (alive) setPlDetail(null); });
+    return () => { alive = false; };
+  }, [dev?.active_playlist_id, dev?.config_version]);
+
+  useEffect(() => {
+    let url: string | null = null;
+    let alive = true;
+    if (!dev?.online || !dev.has_screenshot) { setShot(null); return () => {}; }
+    blobUrl("/api/devices/" + dev.id + "/screenshot").then((u) => {
+      if (alive) { url = u; setShot(u); }
+    }).catch(() => { if (alive) setShot(null); });
+    return () => {
+      alive = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [dev?.id, dev?.online, dev?.has_screenshot, dev?.config_version]);
+
+  const refreshDev = async (id: string) => setDev(await api.device(id));
 
   const cmd = async (action: string, args: Record<string, unknown> = {}, ok = "Gesendet") => {
     if (!dev || busy) return;
@@ -76,7 +95,7 @@ export default function RemoteView() {
     try {
       await api.command(dev.id, action, args);
       toast(ok);
-      setDev(await api.device(dev.id));
+      await refreshDev(dev.id);
     } catch (e) {
       toast((e as Error).message, true);
     } finally {
@@ -90,6 +109,10 @@ export default function RemoteView() {
     try {
       setDev(await api.patch(dev.id, body));
       toast(ok);
+      if (body.rotation_enabled && dev.presentation_hold) {
+        await api.command(dev.id, "presentation_hold", { enabled: false });
+        await refreshDev(dev.id);
+      }
     } catch (e) {
       toast((e as Error).message, true);
     } finally {
@@ -97,12 +120,26 @@ export default function RemoteView() {
     }
   };
 
+  const gotoItem = (it: Item, idxInEnabled: number) => {
+    if (it.id != null) cmd("goto", { item_id: it.id }, "„" + (it.label || TYPE_META[it.type].label) + "“ wird gezeigt");
+    else cmd("goto", { index: idxInEnabled }, "Slide wird gezeigt");
+  };
+
   const off = !dev?.online;
   const slideN = dev?.current_slide_count ?? 0;
   const slidePos = dev?.current_slide_index != null ? dev.current_slide_index + 1 : null;
-  const isCanva = dev?.current_item?.type === "canva";
+  const isCanva = dev?.online && dev.current_item?.type === "canva";
   const canvaPage = dev?.canva_page ?? 0;
   const canvaPages = dev?.canva_pages ?? 0;
+  const enabledItems = useMemo(
+    () => (plDetail?.items || []).filter((i) => i.enabled),
+    [plDetail],
+  );
+  const canvaEntries = useMemo(
+    () => enabledItems.map((it, i) => ({ it, i })).filter(({ it }) => it.type === "canva"),
+    [enabledItems],
+  );
+  const previewItem = dev?.online ? (dev.current_item ?? null) : null;
 
   return (
     <div className="remote">
@@ -117,7 +154,7 @@ export default function RemoteView() {
         <a className="remote-hub" href="/#/overview">Hub</a>
       </header>
 
-      <div className="remote-body">
+      <div className="remote-body remote-fit">
         <label className="fld remote-pick">
           Screen
           <select value={deviceId} onChange={(e) => pick(e.target.value)}>
@@ -135,37 +172,91 @@ export default function RemoteView() {
           <>
             <div className={"remote-status" + (dev.online ? "" : " off")}>
               <span className={"badge " + (dev.online ? "ok" : "")}><i />{dev.online ? "Online" : "Offline"}</span>
-              <p className="remote-now">{dev.current_view || "Kein Inhalt"}</p>
-              {slidePos != null && slideN > 0 && (
+              <p className="remote-now">{statusLine(dev)}</p>
+              {dev.online && slidePos != null && slideN > 0 && (
                 <p className="muted small">Playlist · Slide {slidePos} / {slideN}</p>
               )}
               {dev.active_playlist_name && (
-                <p className="muted small">{dev.active_playlist_name}{dev.rotation_enabled ? " · Loop an" : " · Loop aus"}</p>
+                <p className="muted small">
+                  {dev.active_playlist_name}
+                  {dev.online && (dev.presentation_hold ? " · Präsentation" : dev.rotation_enabled ? " · Loop an" : " · Loop aus")}
+                </p>
               )}
-              {dev.tv && <p className="muted small">TV: {dev.tv === "on" ? "An" : dev.tv === "off" ? "Aus" : dev.tv}</p>}
+              {dev.online && dev.tv && (
+                <p className="muted small">TV: {dev.tv === "on" ? "An" : dev.tv === "off" ? "Aus" : dev.tv}</p>
+              )}
             </div>
 
-            <div className="remote-preview">
+            <section className="remote-canva-dock">
+              <h2>Canva-Folien</h2>
+              {isCanva ? (
+                <>
+                  <p className="remote-canva-count">
+                    Folie <b>{canvaPage || "–"}</b>{canvaPages > 0 && <> / <b>{canvaPages}</b></>}
+                  </p>
+                  <div className="remote-row2">
+                    <button type="button" className="remote-btn" disabled={off || busy} onClick={() => cmd("canva_step", { delta: -1 }, "Vorherige Folie")}>
+                      <Icon n="left" size={22} />Zurück
+                    </button>
+                    <button type="button" className="remote-btn" disabled={off || busy} onClick={() => cmd("canva_step", { delta: 1 }, "Nächste Folie")}>
+                      Weiter<Icon n="right" size={22} />
+                    </button>
+                  </div>
+                  <div className="remote-loop">
+                    <span>Folien-Loop</span>
+                    <Switch
+                      on={dev.canva_autoplay !== false}
+                      label="Canva-Autoplay"
+                      onChange={(on) => cmd("canva_autoplay", { enabled: on }, on ? "Canva-Loop an" : "Canva-Loop aus")}
+                    />
+                  </div>
+                </>
+              ) : canvaEntries.length > 0 ? (
+                <>
+                  <p className="muted small">Zu Canva-Keynote springen:</p>
+                  <div className="remote-canva-jumps">
+                    {canvaEntries.map(({ it, i }) => (
+                      <button
+                        key={it.id ?? i}
+                        type="button"
+                        className="remote-jump"
+                        disabled={off || busy}
+                        onClick={() => gotoItem(it, i)}
+                      >
+                        <Icon n="play" size={16} />
+                        {it.label || "Canva"}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <p className="muted small">Keine Canva-Präsentation in dieser Playlist.</p>
+              )}
+            </section>
+
+            <div className="remote-preview compact">
               {shot ? (
                 <img src={shot} alt="Live" />
-              ) : dev.preview_item ? (
-                <SlideThumb it={dev.preview_item} big />
+              ) : previewItem ? (
+                <SlideThumb it={previewItem} />
               ) : (
-                <div className="remote-preview-empty muted">Kein Vorschaubild</div>
+                <div className="remote-preview-empty muted small">
+                  {dev.online ? "Keine Vorschau" : "Offline"}
+                </div>
               )}
             </div>
 
-            <section className="remote-block">
+            <section className="remote-block remote-block-tight">
               <h2>Playlist</h2>
               <div className="remote-row2">
-                <button type="button" className="remote-btn" disabled={off || slideN < 2 || busy} onClick={() => cmd("goto", { delta: -1 }, "Vorheriger Slide")}>
-                  <Icon n="left" size={22} />Zurück
+                <button type="button" className="remote-btn sm" disabled={off || slideN < 2 || busy} onClick={() => cmd("goto", { delta: -1 }, "Vorheriger Slide")}>
+                  <Icon n="left" size={18} />Zurück
                 </button>
-                <button type="button" className="remote-btn" disabled={off || slideN < 2 || busy} onClick={() => cmd("goto", { delta: 1 }, "Nächster Slide")}>
-                  Weiter<Icon n="right" size={22} />
+                <button type="button" className="remote-btn sm" disabled={off || slideN < 2 || busy} onClick={() => cmd("goto", { delta: 1 }, "Nächster Slide")}>
+                  Weiter<Icon n="right" size={18} />
                 </button>
               </div>
-              <label className="fld">
+              <label className="fld fld-tight">
                 Playlist
                 <select
                   disabled={busy}
@@ -188,43 +279,14 @@ export default function RemoteView() {
               </div>
             </section>
 
-            <section className={"remote-block" + (isCanva ? "" : " dim")}>
-              <h2>Canva-Folien</h2>
-              {!isCanva ? (
-                <p className="muted small">Aktueller Slide ist keine Canva-Präsentation.</p>
-              ) : (
-                <>
-                  <p className="remote-canva-count">
-                    Folie <b>{canvaPage || "–"}</b> {canvaPages > 0 && <>von <b>{canvaPages}</b></>}
-                  </p>
-                  <div className="remote-row2">
-                    <button type="button" className="remote-btn" disabled={off || busy} onClick={() => cmd("canva_step", { delta: -1 }, "Vorherige Folie")}>
-                      <Icon n="left" size={22} />Zurück
-                    </button>
-                    <button type="button" className="remote-btn" disabled={off || busy} onClick={() => cmd("canva_step", { delta: 1 }, "Nächste Folie")}>
-                      Weiter<Icon n="right" size={22} />
-                    </button>
-                  </div>
-                  <div className="remote-loop">
-                    <span>Folien-Loop</span>
-                    <Switch
-                      on={dev.canva_autoplay !== false}
-                      label="Canva-Autoplay"
-                      onChange={(on) => cmd("canva_autoplay", { enabled: on }, on ? "Canva-Loop an" : "Canva-Loop aus")}
-                    />
-                  </div>
-                </>
-              )}
-            </section>
-
-            <section className="remote-block">
+            <section className="remote-block remote-block-tight">
               <h2>TV</h2>
               <div className="remote-row2">
-                <button type="button" className="remote-btn ok" disabled={off || busy} onClick={() => cmd("tv_on", {}, "TV an")}>
-                  <Icon n="tvon" size={20} />An
+                <button type="button" className="remote-btn sm ok" disabled={off || busy} onClick={() => cmd("tv_on", {}, "TV an")}>
+                  <Icon n="tvon" size={18} />An
                 </button>
-                <button type="button" className="remote-btn" disabled={off || busy} onClick={() => cmd("tv_off", {}, "TV aus")}>
-                  <Icon n="tvoff" size={20} />Aus
+                <button type="button" className="remote-btn sm" disabled={off || busy} onClick={() => cmd("tv_off", {}, "TV aus")}>
+                  <Icon n="tvoff" size={18} />Aus
                 </button>
               </div>
             </section>

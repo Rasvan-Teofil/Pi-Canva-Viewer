@@ -14,6 +14,7 @@ export type Device = {
   canva_page: number | null;
   canva_pages: number | null;
   canva_autoplay: boolean | null;
+  presentation_hold: boolean | null;
   created_at: string | null;
 };
 export type ItemType = "image" | "video" | "canva" | "web_embed" | "verse_board";

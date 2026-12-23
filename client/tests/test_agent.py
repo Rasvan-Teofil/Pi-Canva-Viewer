@@ -104,8 +104,10 @@ async def test_canva_commands(agent):
     )
     agent.view = 0
     q = agent.subscribe()
-    assert await agent.command("canva_step", {"delta": 1}) == {"delta": 1}
-    assert q.get_nowait() == {"type": "canva_step", "delta": 1}
+    res = await agent.command("canva_step", {"delta": 1})
+    assert res["delta"] == 1 and res["presentation_hold"] is True and agent.presentation_hold
+    events = {q.get_nowait()["type"] for _ in range(3)}
+    assert events == {"canva_step", "presentation_hold", "canva_autoplay"}
     assert (await agent.command("canva_autoplay", {"enabled": False})) == {"enabled": False}
     assert not agent.canva_autoplay
     assert q.get_nowait() == {"type": "canva_autoplay", "enabled": False}

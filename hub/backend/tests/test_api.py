@@ -1,3 +1,11 @@
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+
 from conftest import approve, make_png, register
 
 
@@ -143,6 +151,19 @@ def test_ws_bearer_header_and_pending_gets_no_config(client):
         assert hello["status"] == "pending"
         approve(client)  # approval pushes config
         assert ws.receive_json()["type"] == "config_updated"
+
+
+def test_remote_spa_route(tmp_path):
+    dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    if not (dist / "index.html").is_file():
+        pytest.skip("frontend dist not built")
+    s = Settings(data_dir=tmp_path, admin_token="", pairing_secret="", max_upload_mb=200, static_dir=dist)
+    for d in (s.db_path.parent, s.media_dir, s.screenshot_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    with TestClient(create_app(s)) as tc:
+        r = tc.get("/remote")
+        assert r.status_code == 200 and "text/html" in (r.headers.get("content-type") or "")
+        assert "root" in r.text
 
 
 def test_command_goto_delta_and_canva(client):

@@ -3,6 +3,23 @@
   const stage = $("stage"), nav = $("nav"), empty = $("empty");
   let st = { items: [], nav_hide_s: 3, rotation_enabled: true, current: 0, version: -1 };
   let idx = 0, cur = null, next = null, timer = null, navTimer = null, sig = "";
+  let holdPlaylist = false;
+
+  const reportPresentation = () => {
+    fetch("/api/presentation-state", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ hold: holdPlaylist }),
+    }).catch(() => {});
+  };
+
+  const setPresentationHold = (hold) => {
+    holdPlaylist = !!hold;
+    clearTimeout(timer);
+    timer = null;
+    if (!holdPlaylist) schedule();
+    reportPresentation();
+  };
   const key = (it) => JSON.stringify([it.id, it.type, it.url, it.src, it.options, it.label]);
   const opt = (it, k, d) => (it.options && it.options[k] != null ? it.options[k] : d);
   const dur = (it) => it.duration_s || (it.type === "video" ? 0 : 20);
@@ -45,7 +62,11 @@
     const setPage = (p, manual) => {
       page = ((p - 1) % maxPages() + maxPages()) % maxPages() + 1;
       f.src = url + "#" + page;
-      if (manual) restartLoop();
+      if (manual) {
+        autoplay = false;
+        restartLoop();
+        setPresentationHold(true);
+      }
       reportCanva(o.canva);
     };
     const load = () => {
@@ -159,7 +180,7 @@
 
   function schedule() {
     clearTimeout(timer);
-    if (!st.rotation_enabled || st.items.length < 2) return;
+    if (holdPlaylist || !st.rotation_enabled || st.items.length < 2) return;
     const d = dur(st.items[idx]);
     if (d) timer = setTimeout(() => advance(1), d * 1000);
     const n = (idx + 1) % st.items.length;
@@ -205,6 +226,7 @@
       else if (e.type === "goto") show(e.index);
       else if (e.type === "canva_step" && cur && cur.canva) cur.canva.step(e.delta);
       else if (e.type === "canva_autoplay" && cur && cur.canva) cur.canva.setAutoplay(e.enabled !== false);
+      else if (e.type === "presentation_hold") setPresentationHold(e.enabled !== false);
       else if (e.type === "reload") location.reload();
     };
     es.onopen = () => refresh(false);
