@@ -48,6 +48,7 @@ class Device(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True)
     name: Mapped[str] = mapped_column(String, default="")
     room: Mapped[str | None] = mapped_column(String, nullable=True)
+    location: Mapped[str | None] = mapped_column(String, nullable=True)  # z. B. Space, Pilgrams
     status: Mapped[str] = mapped_column(String, default="pending")  # pending / approved / disabled
     token_hash: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     ip: Mapped[str | None] = mapped_column(String, nullable=True)

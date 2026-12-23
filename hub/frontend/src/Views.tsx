@@ -4,6 +4,7 @@ import { WeeklyCalendarView } from "./ContentSchedulesPanel";
 import { Icon } from "./icons";
 import MediaExplorer from "./MediaExplorer";
 import ScreenPanel from "./ScreenPanel";
+import { groupByLocation } from "./locations";
 import { daysLabel } from "./ui";
 
 export function ScreensView({
@@ -15,7 +16,11 @@ export function ScreensView({
   toast: (t: string, err?: boolean) => void; onAddToScreen: (m: Media, deviceId: string) => Promise<void>;
 }) {
   const [q, setQ] = useState("");
-  const list = devices.filter((d) => !q || (d.name + " " + (d.room || "")).toLowerCase().includes(q.toLowerCase()));
+  const list = devices.filter((d) => {
+    if (!q) return true;
+    const hay = `${d.name} ${d.location || ""} ${d.room || ""}`.toLowerCase();
+    return hay.includes(q.toLowerCase());
+  });
   const active = list.filter((d) => d.status === "approved");
   const other = list.filter((d) => d.status !== "approved");
   const dev = devices.find((d) => d.id === selectedId) ?? devices.find((d) => d.status === "approved") ?? devices[0] ?? null;
@@ -40,7 +45,12 @@ export function ScreensView({
       <aside className="sidebar">
         <div className="search"><Icon n="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Screens suchen …" /></div>
         <div className="side-scroll">
-          {active.length > 0 && <><div className="side-sec">Screens ({active.length})</div>{active.map((d) => <Row key={d.id} d={d} />)}</>}
+          {active.length > 0 && groupByLocation(active).map((g) => (
+            <div key={g.location} className="side-group">
+              <div className="side-sec">{g.location} ({g.items.length})</div>
+              {g.items.map((d) => <Row key={d.id} d={d} />)}
+            </div>
+          ))}
           {other.length > 0 && <><div className="side-sec">Wartend / Inaktiv</div>{other.map((d) => <Row key={d.id} d={d} />)}</>}
           {devices.length === 0 && <p className="muted pad">Noch kein Screen verbunden.</p>}
         </div>

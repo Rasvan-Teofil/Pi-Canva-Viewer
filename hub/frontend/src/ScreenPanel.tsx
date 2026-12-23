@@ -3,6 +3,7 @@ import { api, fmtDur, fmtTime, type ContentSchedule, type Device, type Folder, t
 import { RoomContentSchedules } from "./ContentSchedulesPanel";
 import { Icon } from "./icons";
 import MediaExplorer from "./MediaExplorer";
+import { LOCATION_OPTIONS } from "./locations";
 import { Confirm, DAYS, daysLabel, fmtDays, Modal, parseDays, SlideThumb, Switch, TYPE_META, useScreenshot } from "./ui";
 
 export type Draft = Omit<Item, "id"> & { k: number };
@@ -125,7 +126,8 @@ export default function ScreenPanel(p: Props) {
       <header className="sc-head">
         <div className="sc-title">
           <h1>{dev.name || "Screen"}</h1>
-          {dev.room && dev.room !== dev.name && <span className="pill room">{dev.room}</span>}
+          {dev.location && <span className="pill loc">{dev.location}</span>}
+          {dev.room && dev.room !== dev.name && dev.room !== dev.location && <span className="pill room">{dev.room}</span>}
           <span className={"badge " + (dev.online ? "ok" : "off")}><i />{dev.online ? "Online" : "Offline"}</span>
           {dev.active_schedule_label && (
             <span className="pill active-sched"><Icon n="clock" size={11} />Zeitplan aktiv: {dev.active_schedule_label}</span>
@@ -350,11 +352,24 @@ export function AddSlideModal({ media, folders, devices, onClose, onAdd, onChang
 }
 
 export function ScreenSettings({ dev, onClose, refresh, toast, onDeleted }: { dev: Device; onClose: () => void; refresh: () => void; toast: (t: string, err?: boolean) => void; onDeleted: () => void }) {
-  const [name, setName] = useState(dev.name || ""); const [room, setRoom] = useState(dev.room || "");
+  const [name, setName] = useState(dev.name || "");
+  const [room, setRoom] = useState(dev.room || "");
+  const [location, setLocation] = useState(dev.location || "");
   const [rot, setRot] = useState(dev.rotation_enabled); const [nav, setNav] = useState(dev.nav_hide_s);
   const [del, setDel] = useState(false);
   const save = async () => {
-    try { await api.patch(dev.id, { name: name.trim() || dev.name, room: room.trim(), rotation_enabled: rot, nav_hide_s: nav }); toast("Einstellungen gespeichert"); refresh(); onClose(); }
+    try {
+      await api.patch(dev.id, {
+        name: name.trim() || dev.name,
+        room: room.trim(),
+        location: location || null,
+        rotation_enabled: rot,
+        nav_hide_s: nav,
+      });
+      toast("Einstellungen gespeichert");
+      refresh();
+      onClose();
+    }
     catch (e) { toast((e as Error).message, true); }
   };
   const status = async (s: "approved" | "disabled") => { try { await api.patch(dev.id, { status: s }); toast(s === "approved" ? "Screen aktiviert" : "Screen deaktiviert"); refresh(); onClose(); } catch (e) { toast((e as Error).message, true); } };
@@ -363,8 +378,15 @@ export function ScreenSettings({ dev, onClose, refresh, toast, onDeleted }: { de
       <div className="stack">
         <div className="grid2">
           <label className="fld">Name<input value={name} onChange={(e) => setName(e.target.value)} /></label>
-          <label className="fld">Raum<input value={room} onChange={(e) => setRoom(e.target.value)} placeholder="z. B. Church Space" /></label>
+          <label className="fld">Standort
+            <select value={location} onChange={(e) => setLocation(e.target.value)}>
+              {LOCATION_OPTIONS.map((o) => <option key={o.value || "_"} value={o.value}>{o.label}</option>)}
+            </select>
+          </label>
         </div>
+        <label className="fld">Raum / Bereich<small className="muted">Optional, z. B. Foyer</small>
+          <input value={room} onChange={(e) => setRoom(e.target.value)} placeholder="Optional" />
+        </label>
         <div className="fld inline"><span>Automatisch durchwechseln<small className="muted">Slides laufen als Loop</small></span><Switch on={rot} label="Auto-Rotation" onChange={setRot} /></div>
         <label className="fld">Navigation ausblenden nach (Sek.)<input type="number" min={0} max={3600} value={nav} onChange={(e) => setNav(Number(e.target.value))} /></label>
         <div className="danger-zone">

@@ -26,6 +26,32 @@ def _migrate(engine):
             conn.exec_driver_sql("ALTER TABLE devices ADD COLUMN active_playlist_id INTEGER")
         if "active_schedule_id" not in dcols:
             conn.exec_driver_sql("ALTER TABLE devices ADD COLUMN active_schedule_id INTEGER")
+        if "location" not in dcols:
+            conn.exec_driver_sql("ALTER TABLE devices ADD COLUMN location TEXT")
+
+
+def infer_location(device_id: str, name: str = "", room: str | None = None) -> str | None:
+    """Heuristik für bestehende Geräte (id/Name/Raum)."""
+    blob = f"{device_id} {name or ''} {room or ''}".lower()
+    if "pilgram" in blob or "bistro" in blob:
+        return "Pilgrams"
+    if "space" in blob or "celebration" in blob or "lead-team" in blob or "lead_team" in blob:
+        return "Space"
+    return None
+
+
+def _migrate_device_locations(SessionLocal):
+    with SessionLocal() as db:
+        changed = False
+        for d in db.scalars(select(Device)).all():
+            if d.location:
+                continue
+            guess = infer_location(d.id, d.name or "", d.room)
+            if guess:
+                d.location = guess
+                changed = True
+        if changed:
+            db.commit()
 
 
 def _unique_playlist_name(db, base_name: str) -> str:
@@ -86,4 +112,5 @@ def make_engine(db_path):
     _migrate(engine)
     SessionLocal = sessionmaker(engine, expire_on_commit=False)
     _migrate_legacy_playlists(SessionLocal)
+    _migrate_device_locations(SessionLocal)
     return engine, SessionLocal

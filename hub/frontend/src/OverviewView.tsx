@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api, type Device, type Media, type Playlist } from "./api";
 import { Icon } from "./icons";
 import { ScreenSettings } from "./ScreenPanel";
+import { groupByLocation } from "./locations";
 import { SlideThumb, useScreenshot } from "./ui";
 
 type Props = {
@@ -65,22 +66,29 @@ export default function OverviewView({ devices, playlists, media, nav, refresh, 
             <p className="muted">Sobald ein Raspberry Pi startet, erscheint er hier zur Freigabe.</p>
           </div>
         ) : (
-          <div className="ov-grid">
-            {approved.map((d) => (
-              <OverviewCard
-                key={d.id} dev={d} playlists={playlists} media={media}
-                onOpen={() => nav("#/screens/" + encodeURIComponent(d.id))}
-                onSettings={() => setCfgDev(d)}
-                onSwitchPlaylist={async (pid) => {
-                  try {
-                    await api.patch(d.id, { default_playlist_id: pid });
-                    toast("Playlist gewechselt");
-                    refresh(); refreshPlaylists();
-                  } catch (e) { toast((e as Error).message, true); }
-                }}
-              />
+          <>
+            {groupByLocation(approved).map((g) => (
+              <section key={g.location} className="ov-loc">
+                <h3 className="ov-loc-h">{g.location}</h3>
+                <div className="ov-grid">
+                  {g.items.map((d) => (
+                    <OverviewCard
+                      key={d.id} dev={d} playlists={playlists} media={media}
+                      onOpen={() => nav("#/screens/" + encodeURIComponent(d.id))}
+                      onSettings={() => setCfgDev(d)}
+                      onSwitchPlaylist={async (pid) => {
+                        try {
+                          await api.patch(d.id, { default_playlist_id: pid });
+                          toast("Playlist gewechselt");
+                          refresh(); refreshPlaylists();
+                        } catch (e) { toast((e as Error).message, true); }
+                      }}
+                    />
+                  ))}
+                </div>
+              </section>
             ))}
-          </div>
+          </>
         )}
       </div>
 
@@ -131,7 +139,8 @@ function OverviewCard({
         <div className="ov-top">
           <div className="ov-title" onClick={onOpen} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && onOpen()}>
             <b>{dev.name || "Screen"}</b>
-            {dev.room && <span className="muted small">{dev.room}</span>}
+            {dev.location && <span className="pill loc">{dev.location}</span>}
+            {dev.room && dev.room !== dev.location && <span className="muted small">{dev.room}</span>}
           </div>
           <button className="ibtn tiny" title="Einstellungen" onClick={onSettings}><Icon n="gear" size={16} /></button>
         </div>

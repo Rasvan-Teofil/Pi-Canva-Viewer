@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, blobUrl, type Device, type Item, type Playlist, type PlaylistDetail } from "./api";
 import { Icon } from "./icons";
+import { groupByLocation } from "./locations";
 import { SlideThumb, Switch, TYPE_META } from "./ui";
 
 type Toast = { id: number; t: string; err: boolean };
@@ -159,11 +160,15 @@ export default function RemoteView() {
           Screen
           <select value={deviceId} onChange={(e) => pick(e.target.value)}>
             {approved.length === 0 && <option value="">Kein Screen</option>}
-            {approved.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.room && d.room !== d.name ? `${d.name} · ${d.room}` : d.name || "Screen"}
-                {d.online ? "" : " (offline)"}
-              </option>
+            {groupByLocation(approved).map((g) => (
+              <optgroup key={g.location} label={g.location}>
+                {g.items.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name || "Screen"}
+                    {d.online ? "" : " (offline)"}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </label>

@@ -22,6 +22,20 @@ def test_root_info_without_frontend(client):
     assert client.get("/api/nope").status_code == 404
 
 
+def test_device_location_inference_and_patch(client):
+    from app.db import infer_location
+
+    assert infer_location("lead-team-space", "Lead-Team Space") == "Space"
+    assert infer_location("celebration-space", "Celebration Space") == "Space"
+    assert infer_location("pilgrams-bistro", "Pilgrams-Bistro") == "Pilgrams"
+    register(client, dev_id="pilgrams-bistro", name="Pilgrams-Bistro")
+    d = approve(client, dev_id="pilgrams-bistro")
+    assert d["location"] == "Pilgrams"
+    r = client.patch("/api/devices/pilgrams-bistro", json={"location": "Space"})
+    assert r.status_code == 200 and r.json()["location"] == "Space"
+    assert client.patch("/api/devices/pilgrams-bistro", json={"location": "Andere"}).status_code == 422
+
+
 def test_register_and_patch(client):
     tok = register(client)
     assert len(tok) > 20
