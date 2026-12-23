@@ -31,6 +31,9 @@ class Agent:
         self._sync_lock = asyncio.Lock()
         self.reboot_cmd = ["systemctl", "reboot"]
         self.sync_cron = True
+        self.canva_page = 0
+        self.canva_pages = 0
+        self.canva_autoplay = True
 
     # ---- helpers ----
     def _auth(self) -> dict:
@@ -100,6 +103,7 @@ class Agent:
 
     async def set_view(self, index: int, emit: bool = True) -> None:
         self.view = max(0, min(index, max(len(self.items) - 1, 0)))
+        self._clear_canva_state()
         if emit:
             self.emit(type="goto", index=self.view)
         await self.send_status()
@@ -109,11 +113,21 @@ class Agent:
         if self.ws is not None and not self.ws.closed:
             await self.ws.send_json(msg)
 
+    def _clear_canva_state(self) -> None:
+        self.canva_page = 0
+        self.canva_pages = 0
+        self.canva_autoplay = True
+
     async def send_status(self) -> None:
         item = self.items[self.view] if self.items else {}
-        await self.send({"type": "status", "current_view": item.get("label") or self.view,
-                         "current_item_id": item.get("id"), "config_version": self.hub_config.get("version", 0),
-                         "tv": self.tv, "cache_ok": self.cache_ok, "agent_version": __version__, "ip": local_ip()})
+        msg = {"type": "status", "current_view": item.get("label") or self.view,
+               "current_item_id": item.get("id"), "config_version": self.hub_config.get("version", 0),
+               "tv": self.tv, "cache_ok": self.cache_ok, "agent_version": __version__, "ip": local_ip()}
+        if item.get("type") == "canva":
+            msg["canva_page"] = self.canva_page
+            msg["canva_pages"] = self.canva_pages
+            msg["canva_autoplay"] = self.canva_autoplay
+        await self.send(msg)
 
     async def handle(self, msg: dict) -> None:
         t = msg.get("type")
@@ -143,10 +157,33 @@ class Agent:
             idx = args.get("index")
             if idx is None and "item_id" in args:
                 idx = next((i for i, it in enumerate(self.items) if it.get("id") == args["item_id"]), None)
+            if idx is None and args.get("delta") is not None:
+                n = len(self.items)
+                if n < 1:
+                    raise ValueError("keine Playlist-Einträge")
+                idx = (self.view + int(args["delta"])) % n
             if idx is None:
-                raise ValueError("goto needs args.index")
+                raise ValueError("goto needs args.index, item_id, or delta")
             await self.set_view(int(idx))
             return {"index": self.view}
+        if action == "canva_step":
+            delta = int(args.get("delta", 0))
+            if not delta:
+                raise ValueError("canva_step needs non-zero delta")
+            item = self.items[self.view] if self.items else {}
+            if item.get("type") != "canva":
+                raise ValueError("aktueller Slide ist keine Canva-Präsentation")
+            self.emit(type="canva_step", delta=delta)
+            return {"delta": delta}
+        if action == "canva_autoplay":
+            enabled = bool(args.get("enabled", True))
+            item = self.items[self.view] if self.items else {}
+            if item.get("type") != "canva":
+                raise ValueError("aktueller Slide ist keine Canva-Präsentation")
+            self.canva_autoplay = enabled
+            self.emit(type="canva_autoplay", enabled=enabled)
+            await self.send_status()
+            return {"enabled": enabled}
         if action == "reload":
             self.emit(type="reload")
             return {"reloaded": True}

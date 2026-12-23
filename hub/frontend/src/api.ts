@@ -8,6 +8,12 @@ export type Device = {
   active_playlist_id: number | null; active_playlist_name: string | null;
   active_schedule_id: number | null; active_schedule_label: string | null;
   content_schedule_count: number; preview_item: Item | null;
+  current_item: Item | null;
+  current_slide_index: number | null;
+  current_slide_count: number;
+  canva_page: number | null;
+  canva_pages: number | null;
+  canva_autoplay: boolean | null;
   created_at: string | null;
 };
 export type ItemType = "image" | "video" | "canva" | "web_embed" | "verse_board";

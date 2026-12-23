@@ -21,6 +21,16 @@
     return new Promise((res) => { f.onload = res; setTimeout(res, 6000); });
   }
 
+  const reportCanva = (ctl) => {
+    if (!ctl) return;
+    const s = ctl.state();
+    fetch("/api/canva-state", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(s),
+    }).catch(() => {});
+  };
+
   // Canva-Diashow (v1-Port): Seitenwechsel per Hash #1..#N, Loop solange der Slide aktiv ist
   function canva(it, wrap, o) {
     wrap.classList.add("view-canva");
@@ -30,17 +40,50 @@
     const slideMs = Math.max(3, Number(opt(it, "slide_seconds", 10)) || 10) * 1000;
     const reloadMs = Math.max(5, Number(opt(it, "reload_minutes", 30)) || 30) * 6e4;
     let url = it.url, pages = Number(opt(it, "pages", 0)) || 0, page = 1, loadedAt = 0;
-    const load = () => { page = 1; loadedAt = Date.now(); f.src = "about:blank"; setTimeout(() => { f.src = url + "#1"; }, 200); };
+    let autoplay = true, loopIv = null;
+    const maxPages = () => Math.max(pages, 1);
+    const setPage = (p, manual) => {
+      page = ((p - 1) % maxPages() + maxPages()) % maxPages() + 1;
+      f.src = url + "#" + page;
+      if (manual) restartLoop();
+      reportCanva(o.canva);
+    };
+    const load = () => {
+      page = 1; loadedAt = Date.now();
+      f.src = "about:blank";
+      setTimeout(() => { f.src = url + "#1"; reportCanva(o.canva); }, 200);
+    };
+    const tick = () => {
+      if (!autoplay) return;
+      if (Date.now() - loadedAt > reloadMs) return load();
+      setPage(page >= maxPages() ? 1 : page + 1, false);
+    };
+    const restartLoop = () => {
+      if (loopIv) {
+        clearInterval(loopIv);
+        const ix = o.timers.indexOf(loopIv);
+        if (ix >= 0) o.timers.splice(ix, 1);
+        loopIv = null;
+      }
+      if (!autoplay) return;
+      loopIv = setInterval(tick, slideMs);
+      o.timers.push(loopIv);
+    };
+    o.canva = {
+      step: (d) => setPage(page + Number(d || 0), true),
+      setAutoplay: (on) => {
+        autoplay = !!on;
+        if (loopIv) clearInterval(loopIv);
+        loopIv = null;
+        if (autoplay) restartLoop();
+        reportCanva(o.canva);
+      },
+      state: () => ({ page, pages: maxPages(), autoplay }),
+    };
     const info = fetch("/api/canva-info?url=" + encodeURIComponent(it.url)).then((r) => r.json())
       .then((j) => { if (j.embed_url) url = j.embed_url; if (!pages && j.pages > 0) pages = j.pages; }).catch(() => {});
-    o.ready = info.then(() => { load(); return new Promise((r) => { f.onload = r; setTimeout(r, 6000); }); });
-    o.start = () => {
-      o.timers.push(setInterval(() => {
-        if (Date.now() - loadedAt > reloadMs) return load();
-        page = page >= Math.max(pages, 1) ? 1 : page + 1;
-        f.src = url + "#" + page;
-      }, slideMs));
-    };
+    o.ready = info.then(() => { load(); return new Promise((r) => { f.onload = () => { reportCanva(o.canva); r(); }; setTimeout(r, 6000); }); });
+    o.start = () => restartLoop();
   }
 
   async function verse(wrap) {
@@ -160,6 +203,8 @@
       const e = JSON.parse(m.data);
       if (e.type === "config") refresh(false);
       else if (e.type === "goto") show(e.index);
+      else if (e.type === "canva_step" && cur && cur.canva) cur.canva.step(e.delta);
+      else if (e.type === "canva_autoplay" && cur && cur.canva) cur.canva.setAutoplay(e.enabled !== false);
       else if (e.type === "reload") location.reload();
     };
     es.onopen = () => refresh(false);

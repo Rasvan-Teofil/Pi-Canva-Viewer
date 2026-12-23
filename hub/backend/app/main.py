@@ -37,7 +37,7 @@ from .transcode import ALLOWED_HINT, MediaError, detect_kind, process_image, tra
 from .ws import ConnectionManager
 
 ITEM_TYPES = ("image", "video", "canva", "web_embed", "verse_board")
-COMMANDS = ("tv_on", "tv_off", "goto", "switch_view", "reload", "reboot", "screenshot")
+COMMANDS = ("tv_on", "tv_off", "goto", "switch_view", "reload", "reboot", "screenshot", "canva_step", "canva_autoplay")
 ALLOWED_MIME = {
     "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
     "image/svg+xml": ".svg",
@@ -213,7 +213,7 @@ def clean_folder(v: str, allow_empty: bool = True) -> str:
 
 
 class CommandIn(BaseModel):
-    action: Literal["tv_on", "tv_off", "goto", "switch_view", "reload", "reboot", "screenshot"]
+    action: Literal["tv_on", "tv_off", "goto", "switch_view", "reload", "reboot", "screenshot", "canva_step", "canva_autoplay"]
     args: dict[str, Any] = Field(default_factory=dict)
     payload: dict[str, Any] | None = None  # alias for args
 
@@ -479,11 +479,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             select(func.count()).select_from(ContentSchedule).where(ContentSchedule.device_id == d.id)
         ) or 0
         cur_item = st["current_item_id"] if "current_item_id" in st else d.current_item_id
+        cur_entry = next((it for it in enabled_entries if it.id == cur_item), None) if cur_item else None
+        cur_idx = next((i for i, it in enumerate(enabled_entries) if it.id == cur_item), None) if cur_item else None
         return {
             "id": d.id, "name": d.name, "room": d.room, "status": d.status,
             "approved": d.status == "approved", "online": manager.is_online(d.id),
             "ip": d.ip, "last_seen": d.last_seen.isoformat() if d.last_seen else None,
             "current_item_id": cur_item, "current_view": st.get("current_view"),
+            "current_item": entry_out(cur_entry) if cur_entry else None,
+            "current_slide_index": cur_idx,
+            "current_slide_count": len(enabled_entries),
+            "canva_page": st.get("canva_page"),
+            "canva_pages": st.get("canva_pages"),
+            "canva_autoplay": st.get("canva_autoplay"),
             "tv": st.get("tv"), "config_version": d.config_version, "agent_version": d.agent_version,
             "nav_hide_s": d.nav_hide_s, "rotation_enabled": d.rotation_enabled,
             "has_screenshot": bool(d.screenshot_path and Path(d.screenshot_path).is_file()),
@@ -1231,9 +1239,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         await ws.send_json({"type": "heartbeat_ack", "ts": datetime.now().astimezone().isoformat()})
                     elif mtype == "status":
                         st = manager.device_state.setdefault(device_id, {})
-                        for k in ("current_view", "tv", "cache_ok", "config_version"):
+                        for k in ("current_view", "tv", "cache_ok", "config_version", "canva_page", "canva_pages", "canva_autoplay"):
                             if k in msg:
                                 st[k] = msg[k]
+                        if "canva_page" not in msg:
+                            for ck in ("canva_page", "canva_pages", "canva_autoplay"):
+                                st.pop(ck, None)
                         if msg.get("ip"):
                             d.ip = str(msg["ip"])
                         if msg.get("agent_version"):

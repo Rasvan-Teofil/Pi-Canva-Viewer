@@ -145,6 +145,38 @@ def test_ws_bearer_header_and_pending_gets_no_config(client):
         assert ws.receive_json()["type"] == "config_updated"
 
 
+def test_command_goto_delta_and_canva(client):
+    tok = register(client)
+    approve(client)
+    with client.websocket_connect(f"/ws/device/pi-1?token={tok}") as ws:
+        ws.receive_json()
+        ws.receive_json()
+        r = client.post("/api/devices/pi-1/command", json={"action": "goto", "args": {"delta": -1}})
+        assert r.status_code == 202
+        cmd = ws.receive_json()
+        assert cmd["action"] == "goto" and cmd["args"] == {"delta": -1}
+        r2 = client.post("/api/devices/pi-1/command", json={"action": "canva_step", "args": {"delta": 1}})
+        assert r2.status_code == 202
+        assert ws.receive_json()["action"] == "canva_step"
+
+
+def test_device_status_canva_fields(client):
+    tok = register(client)
+    approve(client)
+    pl = client.post("/api/playlists", json={"name": "P", "items": [
+        {"type": "canva", "label": "K", "url": "https://www.canva.com/design/A/B/view", "duration_s": 30, "enabled": True},
+    ]}).json()
+    client.patch("/api/devices/pi-1", json={"default_playlist_id": pl["id"]})
+    with client.websocket_connect(f"/ws/device/pi-1?token={tok}") as ws:
+        ws.receive_json()
+        ws.receive_json()
+        ws.send_json({"type": "status", "current_view": "K", "current_item_id": pl["items"][0]["id"],
+                      "canva_page": 2, "canva_pages": 5, "canva_autoplay": False})
+    d = client.get("/api/devices/pi-1").json()
+    assert d["canva_page"] == 2 and d["canva_pages"] == 5 and d["canva_autoplay"] is False
+    assert d["current_item"]["type"] == "canva"
+
+
 def test_command_roundtrip(client):
     tok = register(client)
     approve(client)
