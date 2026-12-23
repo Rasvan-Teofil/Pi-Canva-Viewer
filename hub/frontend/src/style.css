@@ -68,7 +68,8 @@ select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='ht
 .pill.t-video,.pill.vid{color:#f9a8d4;background:rgba(236,72,153,.15);border-color:transparent}
 .pill.t-web_embed{color:#fcd34d;background:rgba(245,158,11,.14);border-color:transparent}
 .badge{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:550;color:var(--muted)}
-.badge i{width:8px;height:8px;border-radius:50%;background:var(--dim)}.badge.ok{color:#6ee7a0}.badge.ok i{background:var(--green);box-shadow:0 0 0 3px rgba(34,197,94,.18)}
+.badge i{width:8px;height:8px;border-radius:50%;flex:none;background:var(--dim)}.badge.ok{color:#6ee7a0}.badge.ok i{background:var(--green);box-shadow:0 0 0 3px rgba(34,197,94,.18)}
+.badge.off{color:#a8b0bd}.badge.off i{background:#6b7280;box-shadow:0 0 0 3px rgba(107,114,128,.22)}
 .dot{width:9px;height:9px;border-radius:50%;background:#3b4150;flex:none}.dot.on{background:var(--green);box-shadow:0 0 0 3px rgba(34,197,94,.16)}.dot.warn{background:var(--amber)}
 .sw{width:36px;height:20px;border-radius:99px;border:0;background:#3a4050;position:relative;padding:0;flex:none;transition:background .15s}
 .sw i{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s}
@@ -266,14 +267,17 @@ select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='ht
 .ov-empty-prev{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:#f5b74c;background:radial-gradient(circle at 50% 40%,rgba(245,183,76,.09),transparent 70%)}
 .ov-badges-tl{position:absolute;top:10px;left:10px;display:flex;gap:6px}
 .ov-badges-tr{position:absolute;top:10px;right:10px;display:flex;gap:6px}
-.ov-badges-tl .badge,.ov-badges-tr .pill{backdrop-filter:blur(8px);background:rgba(11,13,18,.78)}
+.ov-badges-tl .badge,.ov-badges-tr .pill{backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-radius:99px;padding:5px 11px;border:1px solid rgba(255,255,255,.1);box-shadow:0 2px 10px rgba(0,0,0,.32)}
+.ov-badges-tl .badge{background:rgba(11,13,18,.72)}.ov-badges-tl .badge.ok{background:rgba(8,22,14,.78);border-color:rgba(110,231,160,.22)}
+.ov-badges-tl .badge.off{background:rgba(18,18,22,.78);border-color:rgba(255,255,255,.08)}
+.ov-badges-tl .badge i{width:7px;height:7px}
+.ov-badges-tr .pill{background:rgba(11,13,18,.78)}
 .ov-body{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
 .ov-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .ov-title{display:flex;flex-direction:column;gap:2px;cursor:pointer;min-width:0}
 .ov-title b{font-size:15.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ov-info{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:22px}
-.ov-foot{display:flex;align-items:center;gap:8px;padding-top:6px;border-top:1px solid var(--line)}
-.ov-foot select{flex:1;min-width:0;height:32px;font-size:12.5px}
+.ov-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:6px;border-top:1px solid var(--line)}
 
 .pill.warn{display:inline-flex;align-items:center;gap:5px;color:#fcd34d;background:rgba(245,158,11,.18);border-color:rgba(245,158,11,.35)}
 .pill.active-sched{display:inline-flex;align-items:center;gap:5px;color:#9cc0ff;background:var(--blue-bg);border-color:rgba(79,140,255,.35)}

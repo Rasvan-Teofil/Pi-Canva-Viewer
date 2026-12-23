@@ -11,7 +11,7 @@ type Props = {
   toast: (t: string, err?: boolean) => void;
 };
 
-export default function OverviewView({ devices, playlists, media, nav, refresh, refreshPlaylists, toast }: Props) {
+export default function OverviewView({ devices, playlists, media, nav, refresh, toast }: Props) {
   const [cfgDev, setCfgDev] = useState<Device | null>(null);
   const approved = devices.filter((d) => d.status === "approved");
   const pending = devices.filter((d) => d.status === "pending");
@@ -73,16 +73,9 @@ export default function OverviewView({ devices, playlists, media, nav, refresh, 
                 <div className="ov-grid">
                   {g.items.map((d) => (
                     <OverviewCard
-                      key={d.id} dev={d} playlists={playlists} media={media}
+                      key={d.id} dev={d} media={media}
                       onOpen={() => nav("#/screens/" + encodeURIComponent(d.id))}
                       onSettings={() => setCfgDev(d)}
-                      onSwitchPlaylist={async (pid) => {
-                        try {
-                          await api.patch(d.id, { default_playlist_id: pid });
-                          toast("Playlist gewechselt");
-                          refresh(); refreshPlaylists();
-                        } catch (e) { toast((e as Error).message, true); }
-                      }}
                     />
                   ))}
                 </div>
@@ -103,10 +96,10 @@ export default function OverviewView({ devices, playlists, media, nav, refresh, 
 }
 
 function OverviewCard({
-  dev, playlists, media, onOpen, onSettings, onSwitchPlaylist,
+  dev, media, onOpen, onSettings,
 }: {
-  dev: Device; playlists: Playlist[]; media: Media[];
-  onOpen: () => void; onSettings: () => void; onSwitchPlaylist: (pid: number | null) => void;
+  dev: Device; media: Media[];
+  onOpen: () => void; onSettings: () => void;
 }) {
   const shot = useScreenshot(dev.id, dev.has_screenshot ? dev.config_version : -1);
   const isEmpty = dev.effective_item_count === 0;
@@ -161,16 +154,6 @@ function OverviewCard({
         </div>
 
         <div className="ov-foot">
-          <select
-            aria-label="Standard-Playlist"
-            value={dev.default_playlist_id ?? ""}
-            onChange={(e) => onSwitchPlaylist(e.target.value ? Number(e.target.value) : null)}
-          >
-            <option value="">Keine Standard-Playlist</option>
-            {playlists.map((p) => (
-              <option key={p.id} value={p.id}>{p.name} ({p.enabled_count})</option>
-            ))}
-          </select>
           <button className="btn sm" onClick={onOpen}>Öffnen</button>
         </div>
       </div>
