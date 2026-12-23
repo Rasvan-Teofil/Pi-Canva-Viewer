@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from . import __version__
 from .config import Settings, load_settings
-from .db import _unique_playlist_name, make_engine
+from .db import _unique_playlist_name, infer_location, make_engine
 from .models import (
     ContentSchedule,
     Device,
@@ -38,6 +38,7 @@ from .ws import ConnectionManager
 
 ITEM_TYPES = ("image", "video", "canva", "web_embed", "verse_board")
 COMMANDS = ("tv_on", "tv_off", "goto", "switch_view", "reload", "reboot", "screenshot")
+DEVICE_LOCATIONS = frozenset({"Space", "Pilgrams"})
 ALLOWED_MIME = {
     "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
     "image/svg+xml": ".svg",
@@ -76,6 +77,7 @@ class RegisterIn(BaseModel):
 class DevicePatch(BaseModel):
     name: str | None = None
     room: str | None = None
+    location: str | None = None
     status: Literal["pending", "approved", "disabled"] | None = None
     approved: bool | None = None
     rotation_enabled: bool | None = None
@@ -480,7 +482,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ) or 0
         cur_item = st["current_item_id"] if "current_item_id" in st else d.current_item_id
         return {
-            "id": d.id, "name": d.name, "room": d.room, "status": d.status,
+            "id": d.id, "name": d.name, "room": d.room, "location": d.location, "status": d.status,
             "approved": d.status == "approved", "online": manager.is_online(d.id),
             "ip": d.ip, "last_seen": d.last_seen.isoformat() if d.last_seen else None,
             "current_item_id": cur_item, "current_view": st.get("current_view"),
@@ -634,6 +636,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dev.agent_version = body.agent_version or dev.agent_version
         dev.ip = request.client.host if request.client else dev.ip
         dev.last_seen = utcnow()
+        if not dev.location:
+            dev.location = infer_location(dev.id, dev.name or "", dev.room)
         db.commit()
         return {"device_id": dev.id, "token": token, "status": dev.status, "ws_url": f"/ws/device/{dev.id}"}
 
@@ -652,7 +656,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if body.name is not None:
             d.name = body.name
         if body.room is not None:
-            d.room = body.room
+            d.room = body.room.strip() or None
+        if "location" in body.model_fields_set:
+            loc = (body.location or "").strip()
+            if loc and loc not in DEVICE_LOCATIONS:
+                raise HTTPException(422, f"Standort ungültig (erlaubt: {', '.join(sorted(DEVICE_LOCATIONS))})")
+            d.location = loc or None
         if body.approved is not None:
             d.status = "approved" if body.approved else "pending"
         if body.status is not None:
