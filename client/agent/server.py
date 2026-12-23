@@ -33,6 +33,8 @@ def make_app(agent) -> web.Application:
     r.add_static("/player", agent.paths.player_dir, follow_symlinks=False)
     r.add_get("/api/state", state)
     r.add_post("/api/view", set_view)
+    r.add_post("/api/canva-state", canva_state)
+    r.add_post("/api/presentation-state", presentation_state)
     r.add_get("/api/verse", verse)
     r.add_get("/verse", verse_v1)
     r.add_get("/events", events)
@@ -55,6 +57,28 @@ async def set_view(req: web.Request) -> web.Response:
     body = await req.json()
     await req.app["agent"].set_view(int(body.get("index", 0)), emit=False)
     return web.json_response({"ok": True})
+
+
+async def canva_state(req: web.Request) -> web.Response:
+    body = await req.json()
+    agent = req.app["agent"]
+    page = int(body.get("page") or 0)
+    pages = int(body.get("pages") or 0)
+    agent.canva_page = page
+    agent.canva_pages = pages
+    if "autoplay" in body:
+        agent.canva_autoplay = bool(body["autoplay"])
+    await agent.send_status()
+    return web.json_response({"ok": True})
+
+
+async def presentation_state(req: web.Request) -> web.Response:
+    body = await req.json()
+    agent = req.app["agent"]
+    if "hold" in body:
+        agent.presentation_hold = bool(body["hold"])
+        await agent.send_status()
+    return web.json_response({"ok": True, "presentation_hold": agent.presentation_hold})
 
 
 async def events(req: web.Request) -> web.StreamResponse:

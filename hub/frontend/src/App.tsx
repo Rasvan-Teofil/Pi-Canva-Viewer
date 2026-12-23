@@ -113,6 +113,7 @@ export default function App() {
           <span className={"online-pill" + (approved.length && online === approved.length ? " all" : online ? "" : " none")}>
             <i />{online}/{approved.length} Screens online
           </span>
+          <a className="top-tok" href="/remote" title="Handy-Fernbedienung">Fernbedienung</a>
           {getToken() && (
             <button className="top-tok" title="Abmelden" onClick={() => { setToken(""); location.reload(); }}>
               <Icon n="lock" size={14} />Geschützt

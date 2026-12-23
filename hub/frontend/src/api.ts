@@ -1,5 +1,5 @@
 export type Device = {
-  id: string; name: string; room: string | null; status: "pending" | "approved" | "disabled";
+  id: string; name: string; room: string | null; location: string | null; status: "pending" | "approved" | "disabled";
   approved: boolean; online: boolean; ip: string | null; last_seen: string | null;
   current_item_id: number | null; current_view: string | null; tv: string | null;
   config_version: number; agent_version: string | null; nav_hide_s: number; rotation_enabled: boolean;
@@ -8,6 +8,13 @@ export type Device = {
   active_playlist_id: number | null; active_playlist_name: string | null;
   active_schedule_id: number | null; active_schedule_label: string | null;
   content_schedule_count: number; preview_item: Item | null;
+  current_item: Item | null;
+  current_slide_index: number | null;
+  current_slide_count: number;
+  canva_page: number | null;
+  canva_pages: number | null;
+  canva_autoplay: boolean | null;
+  presentation_hold: boolean | null;
   created_at: string | null;
 };
 export type ItemType = "image" | "video" | "canva" | "web_embed" | "verse_board";
@@ -97,7 +104,7 @@ export const mediaSrc = (path: string): Promise<string> => (getToken() ? cachedB
 export const api = {
   devices: () => req<Device[]>("/api/devices"),
   device: (id: string) => req<Device>("/api/devices/" + id),
-  patch: (id: string, body: Partial<Pick<Device, "name" | "room" | "status" | "approved" | "nav_hide_s" | "rotation_enabled" | "default_playlist_id">>) =>
+  patch: (id: string, body: Partial<Pick<Device, "name" | "room" | "location" | "status" | "approved" | "nav_hide_s" | "rotation_enabled" | "default_playlist_id">>) =>
     req<Device>("/api/devices/" + id, { method: "PATCH", body: JSON.stringify(body) }),
   remove: (id: string) => req("/api/devices/" + id, { method: "DELETE" }),
   config: (id: string) => req<Config>("/api/devices/" + id + "/config"),

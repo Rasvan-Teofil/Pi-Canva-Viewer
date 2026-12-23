@@ -58,6 +58,10 @@ select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='ht
 .vsep{width:1px;height:22px;background:var(--line2);margin:0 6px}
 .pill{display:inline-flex;align-items:center;font-size:10.5px;font-weight:650;letter-spacing:.05em;padding:2px 8px;border-radius:99px;background:var(--card2);color:var(--muted);border:1px solid var(--line)}
 .pill.room{font-size:12px;letter-spacing:0;font-weight:500;padding:2px 10px}
+.pill.loc{color:#93c5fd;background:rgba(59,130,246,.16);border-color:transparent;font-size:11px;letter-spacing:.03em}
+.side-group+.side-group{margin-top:4px}
+.ov-loc{margin-bottom:22px}
+.ov-loc-h{font-size:13px;font-weight:650;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 12px 2px}
 .pill.t-verse_board{color:#c4b5fd;background:rgba(139,92,246,.14);border-color:transparent}
 .pill.t-canva{color:#5eead4;background:rgba(20,184,166,.14);border-color:transparent}
 .pill.t-image,.pill.img{color:#93c5fd;background:rgba(59,130,246,.16);border-color:transparent}
@@ -336,3 +340,42 @@ select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='ht
 .ro-th .th{width:100%;height:100%}
 .ro-name{display:flex;flex-direction:column;min-width:0;flex:1}
 .ro-name b{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* ---------- Mobile remote (/remote) ---------- */
+.remote{min-height:100dvh;max-width:480px;margin:0 auto;display:flex;flex-direction:column;background:var(--bg)}
+.remote-fit .remote-body{gap:10px}
+.remote-head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;padding-top:max(12px,env(safe-area-inset-top));border-bottom:1px solid var(--line);background:var(--panel)}
+.remote-brand{display:flex;align-items:center;gap:10px}
+.remote-brand b{display:block;font-size:16px}
+.remote-hub{font-size:13px;color:var(--blue2);text-decoration:none;padding:8px 10px;border-radius:8px}
+.remote-hub:hover{background:var(--card)}
+.remote-body{flex:1;overflow:auto;padding:16px;padding-bottom:max(24px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:16px}
+.remote-pick select{font-size:16px;padding:12px}
+.remote-status{padding:14px 16px;border-radius:12px;background:var(--card);border:1px solid var(--line)}
+.remote-status.off{opacity:.7}
+.remote-now{font-size:17px;font-weight:650;margin-top:8px;line-height:1.3}
+.remote-canva-dock{padding:12px 14px;border-radius:14px;background:var(--panel);border:1px solid var(--line);display:flex;flex-direction:column;gap:10px}
+.remote-canva-dock h2{font-size:14px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:650;margin:0}
+.remote-canva-jumps{display:flex;flex-wrap:wrap;gap:8px}
+.remote-jump{display:inline-flex;align-items:center;gap:6px;padding:10px 14px;border-radius:10px;background:var(--card2);border:1px solid var(--line2);font-size:14px;font-weight:600;touch-action:manipulation}
+.remote-jump:active:not(:disabled){transform:scale(.98)}
+.remote-preview{border-radius:10px;overflow:hidden;background:#080a0f;border:1px solid var(--line);display:grid;place-items:center}
+.remote-preview.compact{max-height:72px;min-height:56px}
+.remote-preview.compact img,.remote-preview.compact .th{width:100%;height:72px;object-fit:cover}
+.remote-preview img,.remote-preview .th{width:100%;object-fit:contain}
+.remote-block-tight{gap:10px!important;padding:12px 14px!important}
+.remote-block-tight h2{margin:0}
+.remote-btn.sm{min-height:48px;font-size:15px}
+.fld-tight select{padding:8px;font-size:14px}
+.remote-preview-empty{padding:24px;text-align:center}
+.remote-block{padding:16px;border-radius:14px;background:var(--panel);border:1px solid var(--line);display:flex;flex-direction:column;gap:14px}
+.remote-block.dim{opacity:.55}
+.remote-block h2{font-size:14px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:650}
+.remote-row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.remote-btn{display:flex;align-items:center;justify-content:center;gap:8px;min-height:56px;font-size:16px;font-weight:650;border-radius:12px;background:var(--card2);border:1px solid var(--line2);touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.remote-btn:active:not(:disabled){transform:scale(.98);background:var(--card)}
+.remote-btn.ok{background:rgba(34,197,94,.12);border-color:rgba(34,197,94,.35)}
+.remote-loop{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px;font-weight:550}
+.remote-canva-count{font-size:15px}
+.remote-toasts{bottom:max(16px,env(safe-area-inset-bottom))}
+body:has(.remote){overflow:auto}

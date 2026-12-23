@@ -1,3 +1,11 @@
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+
 from conftest import approve, make_png, register
 
 
@@ -12,6 +20,20 @@ def test_root_info_without_frontend(client):
     r = client.get("/")
     assert r.status_code == 200 and "/docs" in r.text
     assert client.get("/api/nope").status_code == 404
+
+
+def test_device_location_inference_and_patch(client):
+    from app.db import infer_location
+
+    assert infer_location("lead-team-space", "Lead-Team Space") == "Space"
+    assert infer_location("celebration-space", "Celebration Space") == "Space"
+    assert infer_location("pilgrams-bistro", "Pilgrams-Bistro") == "Pilgrams"
+    register(client, dev_id="pilgrams-bistro", name="Pilgrams-Bistro")
+    d = approve(client, dev_id="pilgrams-bistro")
+    assert d["location"] == "Pilgrams"
+    r = client.patch("/api/devices/pilgrams-bistro", json={"location": "Space"})
+    assert r.status_code == 200 and r.json()["location"] == "Space"
+    assert client.patch("/api/devices/pilgrams-bistro", json={"location": "Andere"}).status_code == 422
 
 
 def test_register_and_patch(client):
@@ -143,6 +165,51 @@ def test_ws_bearer_header_and_pending_gets_no_config(client):
         assert hello["status"] == "pending"
         approve(client)  # approval pushes config
         assert ws.receive_json()["type"] == "config_updated"
+
+
+def test_remote_spa_route(tmp_path):
+    dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    if not (dist / "index.html").is_file():
+        pytest.skip("frontend dist not built")
+    s = Settings(data_dir=tmp_path, admin_token="", pairing_secret="", max_upload_mb=200, static_dir=dist)
+    for d in (s.db_path.parent, s.media_dir, s.screenshot_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    with TestClient(create_app(s)) as tc:
+        r = tc.get("/remote")
+        assert r.status_code == 200 and "text/html" in (r.headers.get("content-type") or "")
+        assert "root" in r.text
+
+
+def test_command_goto_delta_and_canva(client):
+    tok = register(client)
+    approve(client)
+    with client.websocket_connect(f"/ws/device/pi-1?token={tok}") as ws:
+        ws.receive_json()
+        ws.receive_json()
+        r = client.post("/api/devices/pi-1/command", json={"action": "goto", "args": {"delta": -1}})
+        assert r.status_code == 202
+        cmd = ws.receive_json()
+        assert cmd["action"] == "goto" and cmd["args"] == {"delta": -1}
+        r2 = client.post("/api/devices/pi-1/command", json={"action": "canva_step", "args": {"delta": 1}})
+        assert r2.status_code == 202
+        assert ws.receive_json()["action"] == "canva_step"
+
+
+def test_device_status_canva_fields(client):
+    tok = register(client)
+    approve(client)
+    pl = client.post("/api/playlists", json={"name": "P", "items": [
+        {"type": "canva", "label": "K", "url": "https://www.canva.com/design/A/B/view", "duration_s": 30, "enabled": True},
+    ]}).json()
+    client.patch("/api/devices/pi-1", json={"default_playlist_id": pl["id"]})
+    with client.websocket_connect(f"/ws/device/pi-1?token={tok}") as ws:
+        ws.receive_json()
+        ws.receive_json()
+        ws.send_json({"type": "status", "current_view": "K", "current_item_id": pl["items"][0]["id"],
+                      "canva_page": 2, "canva_pages": 5, "canva_autoplay": False})
+    d = client.get("/api/devices/pi-1").json()
+    assert d["canva_page"] == 2 and d["canva_pages"] == 5 and d["canva_autoplay"] is False
+    assert d["current_item"]["type"] == "canva"
 
 
 def test_command_roundtrip(client):

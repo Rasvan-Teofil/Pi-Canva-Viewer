@@ -81,6 +81,8 @@ async def test_ws_dispatch(agent, hub, paths, monkeypatch):
 
     r = await cmd("c1", "goto", {"index": 1})
     assert r["id"] == "c1" and r["ok"] and agent.view == 1
+    assert (await cmd("c1b", "goto", {"delta": 1}))["ok"] and agent.view == 0
+    assert (await cmd("c1c", "goto", {"delta": -1}))["ok"] and agent.view == 1
     events = []
     while not q.empty():
         events.append(q.get_nowait())
@@ -93,6 +95,27 @@ async def test_ws_dispatch(agent, hub, paths, monkeypatch):
     assert not (await cmd("c5", "bogus"))["ok"]
     assert (await cmd("c6", "switch_view", {"item_id": 10}))["ok"] and agent.view == 0
     task.cancel()
+
+
+async def test_canva_commands(agent):
+    agent.hub_config = hub_config(
+        items=[{"id": 20, "type": "canva", "label": "Deck", "url": "https://www.canva.com/design/X/Y/view",
+                "enabled": True, "duration_s": 60, "options": {}, "media": None}],
+    )
+    agent.view = 0
+    q = agent.subscribe()
+    res = await agent.command("canva_step", {"delta": 1})
+    assert res["delta"] == 1 and res["presentation_hold"] is True and agent.presentation_hold
+    events = {q.get_nowait()["type"] for _ in range(3)}
+    assert events == {"canva_step", "presentation_hold", "canva_autoplay"}
+    assert (await agent.command("canva_autoplay", {"enabled": False})) == {"enabled": False}
+    assert not agent.canva_autoplay
+    assert q.get_nowait() == {"type": "canva_autoplay", "enabled": False}
+    try:
+        await agent.command("canva_step", {"delta": 0})
+        assert False, "expected ValueError"
+    except ValueError:
+        pass
 
 
 async def test_local_server_state_and_events(agent, paths, monkeypatch):

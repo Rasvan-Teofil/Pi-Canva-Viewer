@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from . import __version__
 from .config import Settings, load_settings
-from .db import _unique_playlist_name, make_engine
+from .db import _unique_playlist_name, infer_location, make_engine
 from .models import (
     ContentSchedule,
     Device,
@@ -37,7 +37,8 @@ from .transcode import ALLOWED_HINT, MediaError, detect_kind, process_image, tra
 from .ws import ConnectionManager
 
 ITEM_TYPES = ("image", "video", "canva", "web_embed", "verse_board")
-COMMANDS = ("tv_on", "tv_off", "goto", "switch_view", "reload", "reboot", "screenshot")
+COMMANDS = ("tv_on", "tv_off", "goto", "switch_view", "reload", "reboot", "screenshot", "canva_step", "canva_autoplay", "presentation_hold")
+DEVICE_LOCATIONS = frozenset({"Space", "Pilgrams"})
 ALLOWED_MIME = {
     "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
     "image/svg+xml": ".svg",
@@ -76,6 +77,7 @@ class RegisterIn(BaseModel):
 class DevicePatch(BaseModel):
     name: str | None = None
     room: str | None = None
+    location: str | None = None
     status: Literal["pending", "approved", "disabled"] | None = None
     approved: bool | None = None
     rotation_enabled: bool | None = None
@@ -213,7 +215,7 @@ def clean_folder(v: str, allow_empty: bool = True) -> str:
 
 
 class CommandIn(BaseModel):
-    action: Literal["tv_on", "tv_off", "goto", "switch_view", "reload", "reboot", "screenshot"]
+    action: Literal["tv_on", "tv_off", "goto", "switch_view", "reload", "reboot", "screenshot", "canva_step", "canva_autoplay", "presentation_hold"]
     args: dict[str, Any] = Field(default_factory=dict)
     payload: dict[str, Any] | None = None  # alias for args
 
@@ -479,11 +481,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             select(func.count()).select_from(ContentSchedule).where(ContentSchedule.device_id == d.id)
         ) or 0
         cur_item = st["current_item_id"] if "current_item_id" in st else d.current_item_id
+        cur_entry = next((it for it in enabled_entries if it.id == cur_item), None) if cur_item else None
+        cur_idx = next((i for i, it in enumerate(enabled_entries) if it.id == cur_item), None) if cur_item else None
         return {
-            "id": d.id, "name": d.name, "room": d.room, "status": d.status,
+            "id": d.id, "name": d.name, "room": d.room, "location": d.location, "status": d.status,
             "approved": d.status == "approved", "online": manager.is_online(d.id),
             "ip": d.ip, "last_seen": d.last_seen.isoformat() if d.last_seen else None,
             "current_item_id": cur_item, "current_view": st.get("current_view"),
+            "current_item": entry_out(cur_entry) if cur_entry else None,
+            "current_slide_index": cur_idx,
+            "current_slide_count": len(enabled_entries),
+            "canva_page": st.get("canva_page"),
+            "canva_pages": st.get("canva_pages"),
+            "canva_autoplay": st.get("canva_autoplay"),
+            "presentation_hold": st.get("presentation_hold"),
             "tv": st.get("tv"), "config_version": d.config_version, "agent_version": d.agent_version,
             "nav_hide_s": d.nav_hide_s, "rotation_enabled": d.rotation_enabled,
             "has_screenshot": bool(d.screenshot_path and Path(d.screenshot_path).is_file()),
@@ -634,6 +645,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dev.agent_version = body.agent_version or dev.agent_version
         dev.ip = request.client.host if request.client else dev.ip
         dev.last_seen = utcnow()
+        if not dev.location:
+            dev.location = infer_location(dev.id, dev.name or "", dev.room)
         db.commit()
         return {"device_id": dev.id, "token": token, "status": dev.status, "ws_url": f"/ws/device/{dev.id}"}
 
@@ -652,7 +665,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if body.name is not None:
             d.name = body.name
         if body.room is not None:
-            d.room = body.room
+            d.room = body.room.strip() or None
+        if "location" in body.model_fields_set:
+            loc = (body.location or "").strip()
+            if loc and loc not in DEVICE_LOCATIONS:
+                raise HTTPException(422, f"Standort ungültig (erlaubt: {', '.join(sorted(DEVICE_LOCATIONS))})")
+            d.location = loc or None
         if body.approved is not None:
             d.status = "approved" if body.approved else "pending"
         if body.status is not None:
@@ -1231,9 +1249,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         await ws.send_json({"type": "heartbeat_ack", "ts": datetime.now().astimezone().isoformat()})
                     elif mtype == "status":
                         st = manager.device_state.setdefault(device_id, {})
-                        for k in ("current_view", "tv", "cache_ok", "config_version"):
+                        for k in ("current_view", "tv", "cache_ok", "config_version", "canva_page", "canva_pages", "canva_autoplay", "presentation_hold"):
                             if k in msg:
                                 st[k] = msg[k]
+                        if "canva_page" not in msg:
+                            for ck in ("canva_page", "canva_pages", "canva_autoplay"):
+                                st.pop(ck, None)
                         if msg.get("ip"):
                             d.ip = str(msg["ip"])
                         if msg.get("agent_version"):
